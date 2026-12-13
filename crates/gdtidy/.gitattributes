@@ -1,0 +1,4 @@
+* text=auto eol=lf
+
+# Formatter fixtures are kept byte for byte.
+tests/fmt/** -text

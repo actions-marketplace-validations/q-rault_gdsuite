@@ -67,7 +67,7 @@ The places are the ones `gdsuite rename` would change: the uses gdanalyzer resol
     Setup(SetupArgs),
     #[command(
         about = "Update gdsuite to its latest release, then the project's addons",
-        long_about = "Update gdsuite to its latest release, then the project's addons.\n\nDownloads the latest release from GitHub with curl, checks it against the SHA-256 the release lists, and replaces this gdsuite (the gdsuite the Godot editor downloaded gets a folder of its own version, next to this one). Then, in a project, runs `gdsuite setup` with the new gdsuite, which updates addons/gdsuite and addons/gdtest. A gdsuite installed with cargo is updated with `cargo install gdsuite`.\n\ngdsuite never looks for updates on its own: only this command does.\n\n  gdsuite update --check   say whether a newer release is out, and change nothing"
+        long_about = "Update gdsuite to its latest release, then the project's addons.\n\nFollows the installed channel. Use --channel nightly to try nightly builds or --channel stable to return, even to an older version. Downloads the release from GitHub with curl, checks it against the SHA-256 the release lists, and replaces this gdsuite (the gdsuite the Godot editor downloaded gets a folder of its own version, next to this one). Then, in a project, runs `gdsuite setup` with the new gdsuite, which updates addons/gdsuite and addons/gdtest. A gdsuite installed with cargo is updated with `cargo install gdsuite`.\n\ngdsuite never looks for updates on its own: only this command does.\n\n  gdsuite update --check   say whether a newer release is out, and change nothing"
     )]
     Update(UpdateArgs),
     #[command(about = "Show where Godot and each tool are, their versions, and what is missing")]
@@ -392,6 +392,9 @@ pub struct DoctorArgs {
 
 #[derive(Debug, Clone, Args)]
 pub struct UpdateArgs {
+    /// Switch channels. Defaults to the installed channel.
+    #[arg(long, value_enum)]
+    pub channel: Option<crate::self_update::Channel>,
     /// Say whether a newer release is out, and change nothing.
     #[arg(long)]
     pub check: bool,
@@ -493,10 +496,9 @@ pub struct CheckArgs {
     /// formatting. Only for the steps the check runs.
     #[arg(long)]
     pub fix: bool,
-    /// Check only what Git sees changed or new: the changed scripts are
-    /// formatted and linted, they and the files that use them compiled, and
-    /// the tests they can affect run. Code health is skipped. For a
-    /// pre-commit hook: `gdsuite hook install`.
+    /// Limit configured steps to changed and new files in Git. Compile also
+    /// checks files that use them. Affected tests run only if check.steps
+    /// includes "test". Code health is skipped. Use --fix to write changes.
     #[arg(long)]
     pub changed: bool,
 }

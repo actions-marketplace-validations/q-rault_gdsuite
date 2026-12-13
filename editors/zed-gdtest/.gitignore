@@ -1,0 +1,6 @@
+/target
+/extension.wasm
+/grammars
+Cargo.lock.bak
+.env
+.env.local

@@ -1,0 +1,9 @@
+# Force LF line endings for all text files (Godot uses LF on all platforms)
+* text=auto eol=lf
+
+# Binaries — no conversion
+*.png binary
+*.wav binary
+*.ogg binary
+*.mp3 binary
+*.import binary
