@@ -25,7 +25,7 @@ type Reference = {
   }[];
 };
 
-function readReference(): Reference | null {
+export function readReference(): Reference | null {
   const file = path.join(process.cwd(), 'lib', 'generated', 'godot-reference.json');
   return fs.existsSync(file) ? (JSON.parse(fs.readFileSync(file, 'utf8')) as Reference) : null;
 }
@@ -78,7 +78,7 @@ export function WarningList() {
               Default: <strong>{LEVEL[w.level]}</strong>. Setting: <code>{w.setting}</code>
               {w.since && <>. Since Godot {w.since}: a project made with an older version doesn&apos;t get it.</>}
             </p>
-            {w.example ? (
+            {w.example !== null ? (
               <TryIt source={w.example} levels={{ [w.code]: 1 }} />
             ) : (
               <p>
