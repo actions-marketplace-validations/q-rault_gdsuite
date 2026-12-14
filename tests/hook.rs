@@ -104,6 +104,42 @@ fn set_executable(path: &Path) {
 fn set_executable(_path: &Path) {}
 
 #[test]
+fn check_changed_limits_checks_and_fixes_to_changed_scripts() {
+    let repo = Repo::new();
+    repo.write(
+        "game/gdsuite.toml",
+        "[check]\nsteps = [\"fmt\", \"health\"]\n",
+    );
+    repo.write("game/untouched.gd", UNFORMATTED);
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-q", "-m", "unformatted baseline"]);
+
+    repo.write("game/staged.gd", UNFORMATTED);
+    repo.git(&["add", "game/staged.gd"]);
+    repo.write("game/base.gd", UNFORMATTED);
+    repo.write("game/new.gd", UNFORMATTED);
+    repo.gdsuite()
+        .args(["check", "--changed"])
+        .assert()
+        .code(12)
+        .stdout(predicate::str::contains("staged.gd"))
+        .stdout(predicate::str::contains("base.gd"))
+        .stdout(predicate::str::contains("new.gd"))
+        .stdout(predicate::str::contains("untouched.gd").not());
+    assert_eq!(repo.read("game/new.gd"), UNFORMATTED);
+
+    repo.gdsuite()
+        .args(["check", "--changed", "--fix"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Formatting check passed"))
+        .stdout(predicate::str::contains("skipped with --changed"));
+    assert_eq!(repo.read("game/untouched.gd"), UNFORMATTED);
+    assert_eq!(repo.read("game/new.gd"), FORMATTED);
+    assert!(!repo.project.join("reports/code-health").exists());
+}
+
+#[test]
 fn a_commit_formats_its_scripts_and_stages_them_again() {
     let repo = Repo::new();
     repo.install();
