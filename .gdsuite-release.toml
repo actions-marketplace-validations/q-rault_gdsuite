@@ -1,26 +1,26 @@
 [suite]
-version = "0.19.0"
+version = "0.20.0"
 manifest_version = 1
 
 # The tools are built into gdsuite: `tested` is the version each one has.
 [tools.gdtest]
 acquire = { kind = "bundled" }
-tested = "==0.4.1"
+tested = "==0.4.2"
 
 [tools.gdhealth]
 acquire = { kind = "bundled" }
-tested = "==0.4.7"
+tested = "==0.4.8"
 
 [tools.gdcompile]
 acquire = { kind = "bundled" }
-tested = "==0.8.0"
+tested = "==0.8.1"
 
 [tools.gdtidy]
 acquire = { kind = "bundled" }
 tested = "==0.5.2"
 
 [contracts.gdtest]
-required_harness = "==0.4.1"
+required_harness = "==0.4.2"
 
 [contracts.gdhealth]
 required_schema_version = 1
