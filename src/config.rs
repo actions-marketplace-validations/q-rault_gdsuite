@@ -21,6 +21,18 @@ pub struct GdsuiteConfig {
     pub check: CheckConfig,
     #[serde(default)]
     pub compile: CompileConfig,
+    #[serde(default)]
+    pub map: MapConfig,
+}
+
+/// `[map]`: the editor's map of the project.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct MapConfig {
+    /// Groups of one's own, by name: the folders, files or patterns (`*`,
+    /// `**`) of their scripts and files, from the project's root. A file in
+    /// several is in the one whose matching entry is the longest.
+    #[serde(default)]
+    pub groups: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 /// `[compile]`: what `gdsuite compile`, the check's compile step and the
@@ -502,7 +514,7 @@ fn reject_legacy_sections(path: &Path, value: &toml::Value) -> Result<()> {
 
 /// gdsuite's sections and their keys, and the sections each tool reads
 /// itself (`None`: the tool checks their keys).
-const KNOWN_SECTIONS: [(&str, Option<&[&str]>); 11] = [
+const KNOWN_SECTIONS: [(&str, Option<&[&str]>); 12] = [
     ("project", Some(&["root", "godot_exe"])),
     (
         "tools",
@@ -523,6 +535,7 @@ const KNOWN_SECTIONS: [(&str, Option<&[&str]>); 11] = [
         Some(&["steps", "health_fail_on", "health_compare"]),
     ),
     ("compile", Some(&["strict", "warnings_as_errors"])),
+    ("map", Some(&["groups"])),
     (
         "editor",
         Some(&[
@@ -535,7 +548,6 @@ const KNOWN_SECTIONS: [(&str, Option<&[&str]>); 11] = [
             "check_on_save",
             "test_on_save",
             "rename",
-            "find_usages",
             "quick_fixes",
             "hover",
             "underline",
@@ -548,6 +560,8 @@ const KNOWN_SECTIONS: [(&str, Option<&[&str]>); 11] = [
             "format_on_save",
             "lint_on_save",
             "run_tests_on_save",
+            // No longer read: the editor addon has no Find Usages any more.
+            "find_usages",
         ]),
     ),
     ("fmt", None),
