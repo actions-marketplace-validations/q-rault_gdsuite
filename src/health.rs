@@ -205,7 +205,7 @@ fn how(kind: &str) -> &'static str {
         "Load" => "load",
         "ClassName" => "class",
         "Autoload" => "autoload",
-        "Scene" => "scene",
+        "Scene" | "PreloadScene" => "scene",
         "Folder" => "folder",
         _ => "path",
     }
@@ -475,8 +475,12 @@ fn convert(finding: Finding) -> Option<HealthFinding> {
     Some(HealthFinding {
         line: finding.line.unwrap_or(1),
         column: 1,
-        // gdhealth's info, such as a cycle Godot 4 loads fine, is no warning.
+        // An error is a bug, such as a cycle that makes a scene load empty.
+        // A measure past its critical limit is code to improve, not a bug:
+        // a warning. gdhealth's info, such as a script that could be split,
+        // is no warning.
         severity: match finding.severity.as_str() {
+            "critical" if finding.rule_id.ends_with("_threshold") => "warning",
             "critical" => "error",
             "info" => "info",
             _ => "warning",
@@ -620,7 +624,7 @@ mod tests {
         let found = read(
             r#"{"policy_findings": [
                 {"rule_id": "function_lines_threshold", "severity": "critical",
-                 "message": "a/b.gd::_ready spans 90 lines (warn 40, critical 80)",
+                 "message": "a/b.gd::_ready spans 110 lines (warn 50, critical 100)",
                  "file": "a/b.gd", "line": 12, "related_files": ["a/b.gd"],
                  "hints": [{"line": 20, "text": "Lines 20–50: this for block is 31 lines."}]},
                 {"rule_id": "split-file-candidate", "severity": "info",
@@ -635,11 +639,12 @@ mod tests {
                  "message": "a/b.gd::_ready has 6 parameters (warn 5)",
                  "file": "a/b.gd", "line": 12, "related_files": ["a/b.gd"]}]}"#,
         );
-        // Lint reports a script's length and a function's parameters.
+        // Lint reports a script's length and a function's parameters. A
+        // measure past its critical limit is no bug: a warning.
         assert_eq!(found.len(), 2);
         assert_eq!(
             found[0].line_text(),
-            "a/b.gd:12:1: error[function-lines]: _ready() spans 90 lines (warn 40, critical 80)"
+            "a/b.gd:12:1: warning[function-lines]: _ready() spans 110 lines (warn 50, critical 100)"
         );
         assert!(found[0].related.is_empty());
         assert_eq!(
@@ -663,7 +668,7 @@ mod tests {
     fn a_cycle_names_its_scripts_and_a_script_loading_itself_is_none() {
         let found = read(
             r#"{"policy_findings": [
-                {"rule_id": "cycle_detected", "severity": "info",
+                {"rule_id": "cycle_detected", "severity": "critical",
                  "message": "dependency cycle detected: a.gd -> b.gd",
                  "file": "a.gd", "line": null, "related_files": ["a.gd", "b.gd"],
                  "suggested_fix": {"kind": "BreakCycle", "cut_edges": [["b.gd", "a.gd"]]}},
@@ -673,7 +678,8 @@ mod tests {
         );
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].rule, "cycle-detected");
-        assert_eq!(found[0].severity, "info");
+        // A cycle that makes a scene load empty is a bug.
+        assert_eq!(found[0].severity, "error");
         assert_eq!(found[0].related, ["b.gd"]);
         assert_eq!(
             found[0].suggestion.as_deref(),

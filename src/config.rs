@@ -42,18 +42,18 @@ pub struct CompileConfig {
     /// Also report method and property accesses the compiler can't verify.
     #[serde(default)]
     pub strict: bool,
-    /// Godot's warnings fail the compile step, as errors do.
-    #[serde(default)]
-    pub warnings_as_errors: bool,
 }
 
-impl CompileConfig {
-    /// The gdcompile flags these settings stand for, but those already in
-    /// `args`.
-    pub fn flags(&self, args: &[String]) -> Vec<String> {
+impl GdsuiteConfig {
+    /// The gdcompile flags for `gdsuite compile`, but those already in
+    /// `args`: `--strict`, and `--warnings-as-errors` when warnings fail
+    /// the compile step.
+    pub fn compile_flags(&self, args: &[String]) -> Vec<String> {
+        let no_warnings = args.iter().any(|arg| arg == "--no-warnings");
+        let warnings_fail = self.fail_on(&CheckStep::Compile, None) == FailOn::Warning;
         [
-            (self.strict, "--strict"),
-            (self.warnings_as_errors, "--warnings-as-errors"),
+            (self.compile.strict, "--strict"),
+            (warnings_fail && !no_warnings, "--warnings-as-errors"),
         ]
         .into_iter()
         .filter(|(on, flag)| *on && !args.iter().any(|arg| arg == flag))
@@ -101,24 +101,72 @@ pub struct ReportsConfig {
 pub struct CheckConfig {
     #[serde(default = "default_check_steps")]
     pub steps: Vec<CheckStep>,
-    /// Whether code health findings fail the check, and which. Left out of
-    /// the file, they never do.
+    /// What fails the check: errors, by default. Each step can say
+    /// otherwise with its own `<step>_fail_on`.
     #[serde(default)]
-    pub health_fail_on: HealthFailOn,
-    /// What health findings are compared with when `health_fail_on` fails
-    /// the check: only findings new or worse since then fail it. Left out,
-    /// the project's main branch; `""`, nothing, so every finding counts.
+    pub fail_on: FailOn,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fmt_fail_on: Option<FailOn>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lint_fail_on: Option<FailOn>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compile_fail_on: Option<FailOn>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health_fail_on: Option<FailOn>,
+    /// A revision health findings are compared with: only those new or
+    /// worse since then can fail the check. Left out, or `""`, none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub health_compare: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+/// The findings that fail a step: `error` ones, `warning` ones too (and
+/// unformatted scripts), or `never` any.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Default)]
 #[serde(rename_all = "lowercase")]
-pub enum HealthFailOn {
-    #[default]
+pub enum FailOn {
     Never,
-    Critical,
+    #[default]
+    Error,
     Warning,
+}
+
+impl FailOn {
+    /// Whether a finding of `severity` (`error`, `warning` or `info`) fails.
+    pub fn fails(self, severity: &str) -> bool {
+        match self {
+            FailOn::Never => false,
+            FailOn::Error => severity == "error",
+            FailOn::Warning => severity == "error" || severity == "warning",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "never" => Some(FailOn::Never),
+            "error" => Some(FailOn::Error),
+            "warning" => Some(FailOn::Warning),
+            _ => None,
+        }
+    }
+}
+
+impl GdsuiteConfig {
+    /// What fails `step`: its own setting, or else `[check] fail_on`.
+    /// `--fail-on` overrides them all.
+    pub fn fail_on(&self, step: &CheckStep, cli: Option<FailOn>) -> FailOn {
+        if let Some(cli) = cli {
+            return cli;
+        }
+        let check = &self.check;
+        let own = match step {
+            CheckStep::Fmt => check.fmt_fail_on,
+            CheckStep::Lint => check.lint_fail_on,
+            CheckStep::Compile => check.compile_fail_on,
+            CheckStep::Health => check.health_fail_on,
+            CheckStep::Test => None,
+        };
+        own.unwrap_or(check.fail_on)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -341,7 +389,11 @@ impl Default for CheckConfig {
     fn default() -> Self {
         Self {
             steps: default_check_steps(),
-            health_fail_on: HealthFailOn::default(),
+            fail_on: FailOn::default(),
+            fmt_fail_on: None,
+            lint_fail_on: None,
+            compile_fail_on: None,
+            health_fail_on: None,
             health_compare: None,
         }
     }
@@ -532,9 +584,17 @@ const KNOWN_SECTIONS: [(&str, Option<&[&str]>); 12] = [
     ("reports", Some(&["default", "artifacts_dir"])),
     (
         "check",
-        Some(&["steps", "health_fail_on", "health_compare"]),
+        Some(&[
+            "steps",
+            "fail_on",
+            "fmt_fail_on",
+            "lint_fail_on",
+            "compile_fail_on",
+            "health_fail_on",
+            "health_compare",
+        ]),
     ),
-    ("compile", Some(&["strict", "warnings_as_errors"])),
+    ("compile", Some(&["strict"])),
     ("map", Some(&["groups"])),
     (
         "editor",
@@ -717,6 +777,29 @@ mod tests {
             tag: "v0.1.0".to_string(),
         };
         assert_eq!(spec.render_requested(), "github:q-rault/gdtest@v0.1.0");
+    }
+
+    #[test]
+    fn fail_on_is_one_level_for_every_step_and_one_for_each() {
+        let config: GdsuiteConfig = toml::from_str(
+            "[check]
+fail_on = \"warning\"
+health_fail_on = \"never\"
+",
+        )
+        .unwrap();
+        assert_eq!(config.fail_on(&CheckStep::Lint, None), FailOn::Warning);
+        assert_eq!(config.fail_on(&CheckStep::Health, None), FailOn::Never);
+        let cli = Some(FailOn::Error);
+        assert_eq!(config.fail_on(&CheckStep::Health, cli), FailOn::Error);
+        assert_eq!(config.compile_flags(&[]), ["--warnings-as-errors"]);
+        let none = config.compile_flags(&["--no-warnings".to_string()]);
+        assert!(none.is_empty());
+        let default = GdsuiteConfig::default();
+        assert_eq!(default.fail_on(&CheckStep::Fmt, None), FailOn::Error);
+        // gdhealth's own word is not one of these.
+        let old = toml::from_str::<GdsuiteConfig>("[check]\nhealth_fail_on = \"critical\"\n");
+        assert!(old.is_err());
     }
 
     #[test]
