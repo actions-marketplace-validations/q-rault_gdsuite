@@ -934,7 +934,7 @@ fn dependency_kind_label(kind: &DependencyKind) -> &'static str {
         DependencyKind::ClassName => "class_name",
         DependencyKind::Autoload => "autoload",
         DependencyKind::Type => "type",
-        DependencyKind::Scene => "scene_node",
+        DependencyKind::Scene | DependencyKind::PreloadScene => "scene_node",
         DependencyKind::Folder => "folder",
     }
 }
@@ -1449,6 +1449,7 @@ mod tests {
                 available: true,
                 files: Vec::new(),
                 unresolved_references: Vec::new(),
+                connections: Vec::new(),
             },
             duplication: crate::model::DuplicationReport {
                 available: true,

@@ -10,6 +10,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    baseline,
     cli::{
         ApplyArgs, CheckArgs, Commands, DependentsArgs, DoctorArgs, FmtArgs, ForwardReportArgs,
         GodotArgs, GodotUpgradeArgs, HealthArgs, HookAction, HookArgs, ImpactArgs, InitArgs,
@@ -17,7 +18,7 @@ use crate::{
         ReportArgs, SceneAction, SceneArgs, SetupArgs, TypesArgs, TypingArgs, UnusedArgs,
         UpdateArgs,
     },
-    config::{CheckStep, CompatibilityVerdict, GdsuiteConfig, HealthFailOn, Manifest},
+    config::{CheckStep, CompatibilityVerdict, FailOn, GdsuiteConfig, Manifest},
     config_command, editor_addon, health, hook,
     output::{CommandScope, OutputContext, OutputMode},
     process, self_update,
@@ -135,7 +136,14 @@ fn run_hook(context: &ProjectContext, args: HookArgs) -> Result<()> {
 /// standard error, where Git shows a hook's output.
 fn hook_run(context: &ProjectContext, check_only: bool) -> Result<()> {
     let toolchain = load_toolchain_or_error(context)?;
-    let report = hook::run(context, &toolchain.gdtidy, check_only)
+    let config = load_runtime_config(context)?;
+    let mut gate = hook::Gate {
+        fmt: config.fail_on(&CheckStep::Fmt, None),
+        lint: config.fail_on(&CheckStep::Lint, None),
+        baseline: baseline::Gate::load(&context.root, false)
+            .map_err(|error| command_error(EXIT_USAGE_ERROR, format!("{error:#}")))?,
+    };
+    let report = hook::run(context, &toolchain.gdtidy, check_only, &mut gate)
         .map_err(|error| command_error(EXIT_TOOLCHAIN_ERROR, format!("{error:#}")))?;
     let plural =
         |count: usize, noun: &str| format!("{count} {noun}{}", if count == 1 { "" } else { "s" });
@@ -153,6 +161,10 @@ fn hook_run(context: &ProjectContext, check_only: bool) -> Result<()> {
     }
     for note in &report.notes {
         eprintln!("gdsuite: not checked: {note}");
+    }
+    // Below the level of `fail_on`: shown, but the commit goes on.
+    for warning in &report.warnings {
+        eprintln!("{warning}");
     }
     if report.problems.is_empty() {
         let checked = report.checked - report.notes.len();
@@ -1428,7 +1440,15 @@ fn lint(context: &ProjectContext, args: LintArgs) -> Result<()> {
         _ => process::run(&toolchain.gdtidy, &lint_args(args.args), &context.root),
     }
     .map_err(|error| command_error(EXIT_TOOLCHAIN_ERROR, error.to_string()))?;
-    let report = JsonLintReport::from_output(&output);
+    let mut report = JsonLintReport::from_output(&output);
+    // As in `gdsuite check`: warnings fail only with `fail_on = "warning"`.
+    let fail_on = config.fail_on(&CheckStep::Lint, None);
+    let failed =
+        report.findings.is_empty() || report.findings.iter().any(|f| fail_on.fails(&f.severity));
+    if !report.success && !failed {
+        report.status = "ok";
+        report.success = true;
+    }
     print_lint_report(&report, &report_mode)?;
     if !report.success {
         // The summary is already printed with the report.
@@ -1565,7 +1585,11 @@ fn run_health(context: &ProjectContext, args: HealthArgs) -> Result<()> {
 /// json`, with the dependency graph.
 fn health_quick(context: &ProjectContext, report_mode: &str) -> Result<()> {
     let toolchain = load_toolchain_or_error(context)?;
-    let report = health::quick(&toolchain.gdhealth, &context.root)
+    // The map's own groups; a gdsuite.toml gdsuite can't read has none.
+    let groups = load_runtime_config(context)
+        .map(|config| config.map.groups)
+        .unwrap_or_default();
+    let report = health::quick(&toolchain.gdhealth, &context.root, &groups)
         .map_err(|error| command_error(EXIT_TOOLCHAIN_ERROR, format!("{error:#}")))?;
     if report_mode == "json" {
         println!("{}", ascii_json(serde_json::to_string(&report)?));
@@ -1582,7 +1606,7 @@ fn compile(context: &ProjectContext, args: ForwardReportArgs) -> Result<()> {
     let toolchain = load_toolchain_or_error(context)?;
     let config = load_runtime_config(context)?;
     let mut targets = default_or_dot(args.args);
-    let mut flags = config.compile.flags(&targets);
+    let mut flags = config.compile_flags(&targets);
     flags.append(&mut targets);
     if args.report.as_deref() == Some("json") {
         // The same shape as `lint --report json`, so editors read both alike.
@@ -2016,7 +2040,7 @@ fn print_lint_report(report: &JsonLintReport, mode: &str) -> Result<()> {
 }
 
 /// What `gdtidy lint --format json` reported, as gdsuite shows it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 struct JsonLintReport {
     status: &'static str,
     success: bool,
@@ -2029,7 +2053,7 @@ struct JsonLintReport {
     stderr: Vec<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 struct JsonLintFinding {
     file: String,
     line: usize,
@@ -2039,6 +2063,10 @@ struct JsonLintFinding {
     rule: Option<String>,
     /// `gdtidy lint --fix` can fix it.
     fixable: bool,
+    /// With a baseline: `"existing"` when gdsuite-baseline.json has it,
+    /// which does not fail the check, or `"new"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    change: Option<&'static str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -2152,6 +2180,7 @@ impl JsonLintReport {
                     message: d.message,
                     rule: Some(d.code.unwrap_or(d.rule)),
                     fixable: false,
+                    change: None,
                 })
                 .collect(),
             skipped: Vec::new(),
@@ -2195,6 +2224,7 @@ impl JsonLintReport {
                 message: d.message,
                 rule: Some(d.rule),
                 fixable: d.fixable,
+                change: None,
             })
             .collect::<Vec<_>>();
         let skipped = report
@@ -2555,15 +2585,21 @@ fn check(context: &ProjectContext, args: CheckArgs) -> Result<()> {
     let report_mode = resolve_report_mode(&config, args.report.as_deref())?;
     let changed = args.changed.then(|| changed_files(context)).transpose()?;
     let scripts = changed.as_ref().map(|c| c.scripts.as_slice());
+    let cli_fail_on = args.fail_on.as_deref().and_then(FailOn::parse);
+    let mut gate = baseline::Gate::load(&context.root, args.update_baseline)
+        .map_err(|error| command_error(EXIT_USAGE_ERROR, format!("{error:#}")))?;
+    // A baseline is made of what every step finds.
+    let all = args.all || args.update_baseline;
     let mut run = CheckRun::default();
     if args.fix {
         run.step("fix", || run_fix_step(context, &config, scripts))?;
     }
 
     for step in &config.check.steps {
-        if !args.all && run.last_failed() {
+        if !all && run.last_failed() {
             break;
         }
+        let fail_on = config.fail_on(step, cli_fail_on);
         match step {
             CheckStep::Fmt if scripts.is_some_and(<[String]>::is_empty) => {
                 run.steps.push(nothing_changed("fmt", "no changed scripts"));
@@ -2581,22 +2617,55 @@ fn check(context: &ProjectContext, args: CheckArgs) -> Result<()> {
                 run.steps
                     .push(nothing_changed("health", "skipped with --changed"));
             }
-            CheckStep::Fmt => run.step("fmt", || run_fmt_step(context, scripts))?,
-            CheckStep::Lint => run.step("lint", || run_lint_step(context, scripts))?,
+            CheckStep::Fmt => {
+                run.step("fmt", || run_fmt_step(context, scripts, fail_on, &mut gate))?
+            }
+            CheckStep::Lint => run.step("lint", || {
+                run_lint_step(context, scripts, fail_on, &mut gate)
+            })?,
             CheckStep::Compile => run.step("compile", || {
                 run_compile_step(
                     context,
                     &config,
                     changed.as_ref().map(|c| c.compile.as_slice()),
+                    fail_on,
+                    &mut gate,
                 )
             })?,
             CheckStep::Test => run.step("test", || {
                 run_test_step(context, &config, args.changed, report_mode == "json")
             })?,
-            CheckStep::Health => run.step("health", || run_health_check_step(context, &config))?,
+            CheckStep::Health => run.step("health", || {
+                run_health_check_step(context, &config, fail_on, &mut gate)
+            })?,
         }
     }
 
+    if args.update_baseline {
+        let saved = gate
+            .save()
+            .map_err(|error| command_error(EXIT_SETUP_ERROR, format!("{error:#}")))?;
+        let summary = format!(
+            "saved {saved} problem{} to {}",
+            if saved == 1 { "" } else { "s" },
+            baseline::FILE_NAME
+        );
+        run.steps.push(CheckStepResult::passed(
+            StepReport::ok("baseline", 0, summary.clone()),
+            &format!("Baseline: {summary}; only new problems fail the check now"),
+            "baseline",
+            0,
+        ));
+    } else if gate.fixed() > 0 && report_mode != "json" {
+        let fixed = gate.fixed();
+        eprintln!(
+            "note: {fixed} problem{} of {} {} fixed: run `gdsuite check --update-baseline` to drop {}",
+            if fixed == 1 { "" } else { "s" },
+            baseline::FILE_NAME,
+            if fixed == 1 { "is" } else { "are" },
+            if fixed == 1 { "it" } else { "them" },
+        );
+    }
     finish_check_pipeline(context, &config, report_mode, run)
 }
 
@@ -2682,7 +2751,50 @@ fn check_tool_error(tool: &str, output: &process::ProcessOutput) -> anyhow::Erro
     )
 }
 
-fn run_fmt_step(context: &ProjectContext, scripts: Option<&[String]>) -> Result<CheckStepResult> {
+/// `label`, and what is left that doesn't fail the step: `new` findings
+/// to look at (or scripts to format), and `old` ones in the baseline.
+fn passed_label(label: &str, new: usize, old: usize, noun: &str, purpose: &str) -> String {
+    let nouns = |count: usize| {
+        let noun = if count == 1 {
+            noun.replace("(s)", "")
+        } else {
+            noun.replace("(s)", "s")
+        };
+        format!("{count} {noun}")
+    };
+    match (new, old) {
+        (0, 0) => label.to_string(),
+        (new, 0) => format!("{label}, with {} {purpose}", nouns(new)),
+        (0, old) => format!("{label}, with {} in the baseline", nouns(old)),
+        (new, old) => format!(
+            "{label}, with {} {purpose} and {old} in the baseline",
+            nouns(new)
+        ),
+    }
+}
+
+impl CheckStepResult {
+    /// Lines shown under the step's result, for one that passed.
+    fn with_notes(mut self, notes: Vec<String>) -> Self {
+        self.diagnostics = notes;
+        self
+    }
+}
+
+/// What the format check found: the scripts that would change, and those
+/// gdtidy could not format safely. Scripts with a syntax error are left to
+/// the compile step, as in lint.
+struct FmtFindings {
+    unformatted: Vec<String>,
+    unsafe_to_format: Vec<String>,
+}
+
+fn run_fmt_step(
+    context: &ProjectContext,
+    scripts: Option<&[String]>,
+    fail_on: FailOn,
+    gate: &mut baseline::Gate,
+) -> Result<CheckStepResult> {
     let started = Instant::now();
     let toolchain = load_toolchain_or_error(context)?;
     warn_unconverted_configs(context);
@@ -2693,117 +2805,258 @@ fn run_fmt_step(context: &ProjectContext, scripts: Option<&[String]>) -> Result<
     let output = process::run(&toolchain.gdtidy, &cmd_args, &context.root)
         .map_err(|error| command_error(EXIT_TOOLCHAIN_ERROR, error.to_string()))?;
     let duration_ms = started.elapsed().as_millis();
-    let diagnostics = fmt_diagnostics(&output)?;
-
-    if diagnostics.is_empty() {
-        return Ok(CheckStepResult::passed(
-            StepReport::ok("fmt", duration_ms, "format check passed"),
+    let found = fmt_findings(&output)?;
+    if scripts.is_none() {
+        gate.saw_everything("fmt");
+    }
+    let before = gate.old;
+    let mut fresh = Vec::new();
+    for path in &found.unformatted {
+        if !gate.is_old_unformatted(path) {
+            fresh.push(format!("{path}: would be reformatted"));
+        }
+    }
+    fresh.extend(found.unsafe_to_format.iter().cloned());
+    let old = gate.old - before;
+    // An unformatted script is a warning: it doesn't break the game.
+    if !fail_on.fails("warning") || fresh.is_empty() {
+        let left = found.unformatted.len() + found.unsafe_to_format.len();
+        let summary = match left {
+            0 => "format check passed".to_string(),
+            count => format!("{count} script(s) to format"),
+        };
+        let label = passed_label(
             "Formatting check passed",
+            fresh.len(),
+            old,
+            "script(s)",
+            "to format",
+        );
+        return Ok(CheckStepResult::passed(
+            StepReport::ok("fmt", duration_ms, summary),
+            &label,
             "fmt",
             duration_ms,
-        ));
+        )
+        .with_notes(fresh));
     }
+    let failing = fresh;
 
     Ok(CheckStepResult::failed(
         StepReport::failed("fmt", duration_ms, "formatting issues found"),
         "Formatting issues found",
         "fmt",
         duration_ms,
-        diagnostics.clone(),
+        failing.clone(),
         format!(
             "{}. Run `gdsuite check --fix` (or `gdsuite fmt`) to format them.",
-            format_formatting_summary(&diagnostics)
+            format_formatting_summary(&failing)
         ),
     ))
 }
 
-fn run_lint_step(context: &ProjectContext, scripts: Option<&[String]>) -> Result<CheckStepResult> {
+fn run_lint_step(
+    context: &ProjectContext,
+    scripts: Option<&[String]>,
+    fail_on: FailOn,
+    gate: &mut baseline::Gate,
+) -> Result<CheckStepResult> {
     let started = Instant::now();
     let toolchain = load_toolchain_or_error(context)?;
     warn_unconverted_configs(context);
     let paths = scripts.map(<[String]>::to_vec).unwrap_or_default();
     let output = process::run(&toolchain.gdtidy, &lint_args(paths), &context.root)
         .map_err(|error| command_error(EXIT_TOOLCHAIN_ERROR, error.to_string()))?;
-    let lint_report = JsonLintReport::from_output(&output);
+    let mut lint_report = JsonLintReport::from_output(&output);
     if !lint_report.success && lint_report.findings.is_empty() {
         return Err(check_tool_error("gdtidy", &output));
     }
-    let findings = lint_report
-        .findings
-        .iter()
-        .map(serde_json::to_value)
-        .collect::<serde_json::Result<Vec<_>>>()?;
-
+    if scripts.is_none() {
+        gate.saw_everything("lint");
+    }
+    let gated = gate_findings("lint", &mut lint_report.findings, fail_on, gate);
     let duration_ms = started.elapsed().as_millis();
-    let report = StepReport {
+    let mut report = StepReport {
         name: "lint".to_string(),
-        status: if lint_report.success {
-            "ok".to_string()
-        } else {
-            "failed".to_string()
-        },
+        status: "ok".to_string(),
         duration_ms,
         summary: lint_report
             .summary
             .clone()
             .unwrap_or_else(|| "lint completed".to_string()),
-        findings,
+        findings: lint_report
+            .findings
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<serde_json::Result<Vec<_>>>()?,
         artifacts: Vec::new(),
     };
-
-    if lint_report.success {
-        return Ok(CheckStepResult::passed(
-            report,
+    if gated.failing.is_empty() {
+        let label = passed_label(
             "Lint check passed",
-            "lint",
-            duration_ms,
-        ));
+            gated.notes.len(),
+            gated.old,
+            "finding(s)",
+            "to look at",
+        );
+        let notes = lint_diagnostics(&JsonLintReport {
+            findings: gated.notes,
+            ..JsonLintReport::default()
+        });
+        return Ok(CheckStepResult::passed(report, &label, "lint", duration_ms).with_notes(notes));
     }
-
+    report.status = "failed".to_string();
+    let failing = JsonLintReport {
+        findings: gated.failing,
+        stderr: lint_report.stderr.clone(),
+        ..JsonLintReport::default()
+    };
     Ok(CheckStepResult::failed(
         report,
         "Lint check failed",
         "lint",
         duration_ms,
-        lint_diagnostics(&lint_report),
-        lint_failure_summary(&lint_report),
+        lint_diagnostics(&failing),
+        lint_failure_summary(&failing),
     ))
+}
+
+/// A step's findings, sorted by what they do to it.
+struct Gated {
+    /// At the level of `fail_on`, and not in the baseline: they fail it.
+    failing: Vec<JsonLintFinding>,
+    /// Below that level, and not in the baseline: to look at.
+    notes: Vec<JsonLintFinding>,
+    /// How many the baseline has.
+    old: usize,
+}
+
+/// Sorts `findings` by what they do to the step. With a baseline, each one
+/// says whether it is new.
+fn gate_findings(
+    step: &str,
+    findings: &mut [JsonLintFinding],
+    fail_on: FailOn,
+    gate: &mut baseline::Gate,
+) -> Gated {
+    let mut gated = Gated {
+        failing: Vec::new(),
+        notes: Vec::new(),
+        old: 0,
+    };
+    for finding in findings.iter_mut() {
+        let rule = finding.rule.as_deref().unwrap_or(step);
+        let old = gate.is_old(step, &finding.file, finding.line, rule, &finding.severity);
+        if gate.active() {
+            finding.change = Some(if old { "existing" } else { "new" });
+        }
+        if old {
+            gated.old += 1;
+        } else if fail_on.fails(&finding.severity) {
+            gated.failing.push(finding.clone());
+        } else {
+            gated.notes.push(finding.clone());
+        }
+    }
+    gated
 }
 
 fn run_compile_step(
     context: &ProjectContext,
     config: &GdsuiteConfig,
     targets: Option<&[String]>,
+    fail_on: FailOn,
+    gate: &mut baseline::Gate,
 ) -> Result<CheckStepResult> {
     let started = Instant::now();
     let toolchain = load_toolchain_or_error(context)?;
-    let mut args = config.compile.flags(&[]);
-    // Warnings that don't fail the step would not be shown here, and
+    let mut args = vec!["--format".to_string(), "json".to_string()];
+    // What fails is the check's to say, so warnings stay warnings.
+    args.extend(
+        config
+            .compile_flags(&[])
+            .into_iter()
+            .filter(|flag| flag != "--warnings-as-errors"),
+    );
+    // Warnings that can't fail the step would not be shown here, and
     // reporting them takes a second Godot run.
-    if !config.compile.warnings_as_errors {
+    let warnings = fail_on == FailOn::Warning || gate.updating();
+    if !warnings {
         args.push("--no-warnings".to_string());
     }
     args.extend(step_paths(targets));
     let output = process::run(&toolchain.gdcompile, &args, &context.root)
         .map_err(|error| command_error(EXIT_TOOLCHAIN_ERROR, error.to_string()))?;
     let duration_ms = started.elapsed().as_millis();
-
-    if output.status.success() {
-        return Ok(CheckStepResult::passed(
-            StepReport::ok("compile", duration_ms, "compile passed"),
-            "Compile check passed",
-            "compile",
-            duration_ms,
-        ));
-    }
-
-    if output.status.code() != Some(1) {
+    let mut compile_report = JsonLintReport::from_compile_output(&output);
+    let tool_failed = !matches!(output.status.code(), Some(0 | 1))
+        || (!compile_report.success && compile_report.findings.is_empty());
+    if tool_failed {
         return Err(check_tool_error("gdcompile", &output));
     }
-    let diagnostics = collect_nonempty_lines(&output.stdout, &output.stderr);
-
+    if warnings && targets.is_none() {
+        gate.saw_everything("compile");
+    }
+    // A compile error can keep a script from loading: no baseline has it.
+    let (errors, mut others): (Vec<_>, Vec<_>) = compile_report
+        .findings
+        .drain(..)
+        .partition(|finding| finding.severity == "error");
+    let mut gated = gate_findings("compile", &mut others, fail_on, gate);
+    if fail_on == FailOn::Never {
+        gated.notes.splice(0..0, errors.iter().cloned());
+    } else {
+        gated.failing.splice(0..0, errors.iter().cloned());
+    }
+    compile_report.findings = errors.into_iter().chain(others).collect();
+    let mut report = StepReport {
+        name: "compile".to_string(),
+        status: "ok".to_string(),
+        duration_ms,
+        summary: compile_report
+            .summary
+            .clone()
+            .unwrap_or_else(|| "compile passed".to_string()),
+        findings: compile_report
+            .findings
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<serde_json::Result<Vec<_>>>()?,
+        artifacts: Vec::new(),
+    };
+    // Godot reports lines only: a column would be made up.
+    let lines = |findings: &[JsonLintFinding]| {
+        findings
+            .iter()
+            .map(|finding| {
+                format!(
+                    "{}:{}: {}[{}]: {}",
+                    finding.file,
+                    finding.line,
+                    finding.severity,
+                    finding.rule.as_deref().unwrap_or("compile"),
+                    finding.message
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    if gated.failing.is_empty() {
+        let label = passed_label(
+            "Compile check passed",
+            gated.notes.len(),
+            gated.old,
+            "warning(s)",
+            "to look at",
+        );
+        let notes = lines(&gated.notes);
+        return Ok(
+            CheckStepResult::passed(report, &label, "compile", duration_ms).with_notes(notes),
+        );
+    }
+    report.status = "failed".to_string();
+    let diagnostics = lines(&gated.failing);
     Ok(CheckStepResult::failed(
-        StepReport::failed("compile", duration_ms, "compile failed"),
+        report,
         "Compile check failed",
         "compile",
         duration_ms,
@@ -2863,110 +3116,92 @@ fn run_test_step(
 fn run_health_check_step(
     context: &ProjectContext,
     config: &GdsuiteConfig,
+    fail_on: FailOn,
+    gate: &mut baseline::Gate,
 ) -> Result<CheckStepResult> {
     let mut args = vec![config.commands.default_health_subcommand.clone()];
-    // Failing on old debt would fail every check of a project that adopts
-    // gdsuite late: compared, only what a change adds fails it.
-    let compared = match config.check.health_fail_on {
-        HealthFailOn::Never => None,
-        _ => health_compare_rev(context, config),
-    };
+    // Compared with a revision, only what a change adds or makes worse can
+    // fail the check.
+    let compared = config
+        .check
+        .health_compare
+        .clone()
+        .filter(|rev| !rev.trim().is_empty() && fail_on != FailOn::Never);
     if let Some(rev) = &compared {
         args.extend(["--compare".to_string(), rev.clone()]);
     }
-    let report = run_health_step(context, args)?;
+    let mut report = run_health_step(context, args)?;
     let duration_ms = report.duration_ms;
-    if report.status == "ok" {
-        let failing = report
-            .findings
-            .iter()
-            .filter(|finding| finding["change"] != "existing")
-            .filter(|finding| match config.check.health_fail_on {
-                HealthFailOn::Never => false,
-                HealthFailOn::Critical => finding["severity"] == "error",
-                HealthFailOn::Warning => finding["severity"] != "info",
-            })
-            .filter_map(|finding| {
-                serde_json::from_value::<health::HealthFinding>(finding.clone()).ok()
-            })
-            .map(|finding| finding.line_text())
-            .collect::<Vec<_>>();
-        if failing.is_empty() {
-            let label = match report.findings.len() {
-                0 => "Health checks passed".to_string(),
-                1 => "Health checks passed, with 1 finding to look at".to_string(),
-                count => format!("Health checks passed, with {count} findings to look at"),
-            };
-            return Ok(CheckStepResult::passed(
-                report,
-                &label,
-                "health",
-                duration_ms,
-            ));
-        }
-        let mut report = report;
-        report.status = "failed".to_string();
-        report.summary = format!(
-            "{} code health finding{}{} at or above the level of [check] health_fail_on",
-            failing.len(),
-            if failing.len() == 1 { "" } else { "s" },
-            compared
-                .as_deref()
-                .map(|rev| format!(" new or worse since {rev}"))
-                .unwrap_or_default()
-        );
-        let summary = format!("Found {}.", report.summary);
+    if report.status != "ok" {
         return Ok(CheckStepResult::failed(
-            report,
+            report.clone(),
             "Health checks failed",
             "health",
             duration_ms,
-            failing,
-            summary,
+            Vec::new(),
+            report.summary,
         ));
     }
+    gate.saw_everything("health");
+    let mut failing = Vec::new();
+    let mut notes = Vec::new();
+    let mut old_count = 0;
+    for finding in &mut report.findings {
+        let Ok(parsed) = serde_json::from_value::<health::HealthFinding>(finding.clone()) else {
+            continue;
+        };
+        let old = gate.is_old(
+            "health",
+            &parsed.file,
+            parsed.line,
+            &parsed.rule,
+            &parsed.severity,
+        ) || parsed.change.as_deref() == Some("existing");
+        if gate.active() && finding.get("change").is_none() {
+            finding["change"] = serde_json::Value::from(if old { "existing" } else { "new" });
+        }
+        if old {
+            old_count += 1;
+        } else if fail_on.fails(&parsed.severity) {
+            failing.push(parsed.line_text());
+        } else {
+            notes.push(parsed.line_text());
+        }
+    }
+    if failing.is_empty() {
+        let label = passed_label(
+            "Health checks passed",
+            notes.len(),
+            old_count,
+            "finding(s)",
+            "to look at",
+        );
+        return Ok(
+            CheckStepResult::passed(report, &label, "health", duration_ms).with_notes(notes),
+        );
+    }
+    report.status = "failed".to_string();
+    report.summary = format!(
+        "{} code health finding{}{}",
+        failing.len(),
+        if failing.len() == 1 { "" } else { "s" },
+        compared
+            .as_deref()
+            .map(|rev| format!(" new or worse since {rev}"))
+            .unwrap_or_default()
+    );
+    let summary = format!(
+        "Found {}. Fix them, or see why in the report.",
+        report.summary
+    );
     Ok(CheckStepResult::failed(
-        report.clone(),
+        report,
         "Health checks failed",
         "health",
         duration_ms,
-        Vec::new(),
-        report.summary,
+        failing,
+        summary,
     ))
-}
-
-/// What health findings are compared with: `[check] health_compare`, or
-/// else the project's main branch, when the project is a Git repository
-/// that has one. `""` compares with nothing.
-fn health_compare_rev(context: &ProjectContext, config: &GdsuiteConfig) -> Option<String> {
-    if let Some(rev) = &config.check.health_compare {
-        return (!rev.trim().is_empty()).then(|| rev.clone());
-    }
-    let exists = |rev: &str| {
-        std::process::Command::new("git")
-            .arg("-C")
-            .arg(&context.root)
-            .args([
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                &format!("{rev}^{{commit}}"),
-            ])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
-    };
-    [
-        "origin/HEAD",
-        "origin/main",
-        "origin/master",
-        "main",
-        "master",
-    ]
-    .into_iter()
-    .find(|rev| exists(rev))
-    .map(ToString::to_string)
 }
 
 fn run_test_step_with_args(context: &ProjectContext, forwarded: Vec<String>) -> Result<StepReport> {
@@ -3138,10 +3373,8 @@ fn collect_nonempty_lines(stdout: &str, stderr: &str) -> Vec<String> {
         .collect()
 }
 
-/// What fails the format check, from `gdtidy fmt --check --format json`: the
-/// files that would change, and files gdtidy could not format safely. Files
-/// with a syntax error are left to the compile step, as in lint.
-fn fmt_diagnostics(output: &process::ProcessOutput) -> Result<Vec<String>> {
+/// What `gdtidy fmt --check --format json` found.
+fn fmt_findings(output: &process::ProcessOutput) -> Result<FmtFindings> {
     #[derive(serde::Deserialize)]
     struct Report {
         changed: Vec<String>,
@@ -3155,18 +3388,15 @@ fn fmt_diagnostics(output: &process::ProcessOutput) -> Result<Vec<String>> {
     }
     let report: Report =
         serde_json::from_str(&output.stdout).map_err(|_| check_tool_error("gdtidy", output))?;
-    Ok(report
-        .changed
-        .into_iter()
-        .map(|path| format!("{path}: would be reformatted"))
-        .chain(
-            report
-                .skipped
-                .into_iter()
-                .filter(|s| s.reason != "syntax-error")
-                .map(|s| format!("{}: {}", s.path, s.message)),
-        )
-        .collect())
+    Ok(FmtFindings {
+        unformatted: report.changed,
+        unsafe_to_format: report
+            .skipped
+            .into_iter()
+            .filter(|s| s.reason != "syntax-error")
+            .map(|s| format!("{}: {}", s.path, s.message))
+            .collect(),
+    })
 }
 
 fn format_formatting_summary(diagnostics: &[String]) -> String {
@@ -3221,14 +3451,14 @@ fn compile_failure_summary(diagnostics: &[String]) -> String {
             .filter(|line| line.contains(&format!(": {kind}[")))
             .count()
     };
-    // Warnings fail the step only with [compile] warnings_as_errors.
+    // Warnings fail the step only with `fail_on = "warning"`.
     match (count("error"), count("warning")) {
         (0, 0) => "gdcompile could not run. See the message above.".to_string(),
         (0, 1) => {
-            "Found 1 warning, which [compile] warnings_as_errors makes fail the check. Fix it and rerun `gdsuite check`.".to_string()
+            "Found 1 warning, which fails the check with `fail_on = \"warning\"`. Fix it and rerun `gdsuite check`.".to_string()
         }
         (0, warnings) => format!(
-            "Found {warnings} warnings, which [compile] warnings_as_errors makes fail the check. Fix them and rerun `gdsuite check`."
+            "Found {warnings} warnings, which fail the check with `fail_on = \"warning\"`. Fix them and rerun `gdsuite check`."
         ),
         (1, _) => "Found 1 error. Fix it and rerun `gdsuite check`.".to_string(),
         (errors, _) => format!("Found {errors} errors. Fix them and rerun `gdsuite check`."),

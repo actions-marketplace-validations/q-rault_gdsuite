@@ -66,6 +66,10 @@ footer, or the Godot Contributors Chat), something like:
 > GDSuite checks and tests your Godot project, from the editor, a terminal
 > or CI.
 >
+> Beta: GDSuite works on real projects and is tested on Godot 4.6 to 4.8,
+> on Windows, macOS and Linux. Until 1.0, settings and behaviour may still
+> change between minor versions. Report what breaks on GitHub.
+>
 > Check: one click checks the whole project, every script and scene, also
 > the ones you haven't opened. The Problems dock lists everything with its
 > line and what to do:
@@ -75,8 +79,12 @@ footer, or the Godot Contributors Chat), something like:
 >   fix for many of them;
 > - formatting: scripts laid out the same way every time, on save or with
 >   Shift+Alt+F, without changing what the code does;
-> - code health: scripts that have grown too big or too tangled, and a graph
->   of which script uses which.
+> - code health: scripts that have grown too big or too tangled, and a map
+>   of the project: each script, scene and resource near those it is
+>   linked to, its signals, its cycles, and groups you can choose.
+>
+> In the script editor: problems underlined where they are, Rename Symbol
+> across the project, and the types written for you with a right-click.
 >
 > Test: write small scripts that play a piece of your game and check the
 > result, then run them from the Tests dock: all of them, one script or one
@@ -106,28 +114,13 @@ license, `addons/gdsuite/LICENSE-lucide` (ISC).
 
 **Link to source code**: https://github.com/q-rault/gdsuite
 
-**AI usage disclosure** (mandatory when AI helped build the asset), for
-example:
+**AI usage disclosure** (mandatory when AI helped build the asset). The
+field keeps about 255 characters, and cuts the rest:
 
-> GDSuite was developed with the help of Claude (Anthropic), an AI coding
-> assistant, under the author's direction and review.
->
-> - Code: much of the code was written with Claude: the editor addon
->   (GDScript), the `gdsuite` command-line program and the tools built into
->   it (Rust), and their tests. The author chose the design and features,
->   reviewed the changes, and tested them in the Godot editor and in CI on
->   Windows, macOS and Linux.
-> - Documentation: the docs site, READMEs and this description were drafted
->   with Claude and edited by the author.
-> - Media: the screenshots are real captures of the Godot editor running the
->   addon on the example project. Claude wrote the scripts that take them and
->   add the captions. The icons are drawn by people, not by AI: Godot's own
->   editor icons, and two icons from Lucide (file-check and flask-conical,
->   ISC license, https://lucide.dev) for Check and Tests, which the thumbnail
->   also shows. No image, icon, sound or other asset was generated or drawn
->   by AI.
-> - At runtime: the addon uses no AI. It sends nothing to an AI service, and
->   checks, formats and tests your project on your computer.
+> Much of the code, tests and docs were written with Claude (Anthropic),
+> under the author's design, review and testing. The screenshots are real
+> captures; no image or icon is AI-made. The addon uses no AI and sends
+> nothing to one.
 
 Adjust "much of the code" to what is true.
 
@@ -139,9 +132,10 @@ captures of the editor on the example project, `examples/starter`
 workflow again after a change to the docks.
 
 - **Thumbnail**: `thumbnail.png` (1920×1080, 16:9): the addon's Check icon
-  (Lucide's file-check) on a blue tile, the name and one line, over the
-  editor as it shows a check. The store rejects
-  thumbnails "dominated by text", hence the editor.
+  (Lucide's file-check) on a blue tile as tall as the name and a short
+  line beside it, large enough to read in the store's lists, over the
+  Problems dock close up as a check leaves it. The store rejects
+  thumbnails "dominated by text", hence the dock.
 - **Featured Image**: `featured.png` (1920×1080), for the home page
   carousel: the code with its error and the Problems dock large, with the
   icon, the name and "Check code & test your Godot game" beside them. Text and
@@ -154,9 +148,13 @@ workflow again after a change to the docks.
      to do.
   3. `screenshot-3-tests.png`: the Tests dock with a failing test and why.
   4. `screenshot-4-format.png`: a script before and after formatting.
-  5. `screenshot-5-health.png`: the dependency graph, with a cycle.
-  6. `screenshot-6-terminal.png`: `gdsuite check --fix` in a terminal.
-  7. `screenshot-7-setup.png`: the first-launch window and its Download.
+  5. `screenshot-5-health.png`: the map of the project, a script selected
+     with its links and its cycle.
+  6. `screenshot-6-code.png`: the script editor's right-click menu (Add the
+     Type, Add Every Type, Rename Symbol, under GDSuite's title)
+     and the Symbols dock renaming a signal, one place unticked.
+  7. `screenshot-7-terminal.png`: `gdsuite check --fix` in a terminal.
+  8. `screenshot-8-setup.png`: the first-launch window and its Download.
 - **Featured image**: optional; the thumbnail works.
 - **Video** (optional, YouTube): a minute of Check, fixing a problem, and
   running the tests.

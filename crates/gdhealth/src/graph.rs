@@ -72,11 +72,14 @@ pub fn build_graph(config: &Config, options: &CommandOptions) -> Result<GraphRep
                 Vec::new()
             } else {
                 // A scene or resource: the scripts in it. An autoloaded
-                // scene's scripts are autoloads.
-                let kind = if kind == DependencyKind::Autoload {
-                    kind
-                } else {
-                    DependencyKind::Scene
+                // scene's scripts are autoloads; a preloaded one's load
+                // with the script.
+                let kind = match kind {
+                    DependencyKind::Autoload => kind,
+                    DependencyKind::Preload | DependencyKind::ConstPreload => {
+                        DependencyKind::PreloadScene
+                    }
+                    _ => DependencyKind::Scene,
                 };
                 scripts_in(&project, &used.to, &scripts)
                     .into_iter()
@@ -180,19 +183,20 @@ fn is_container(path: &str) -> bool {
     path.ends_with(".tscn") || path.ends_with(".tres")
 }
 
-/// Kinds that load the used script with the script itself, so that a cycle
-/// of them can fail to load: `extends` and `preload`.
+/// Kinds that load the used script with the script itself: `extends`, and
+/// `preload` of the script or of a scene or resource that holds it.
 pub(crate) fn loads_with_script(kind: &DependencyKind) -> bool {
     matches!(
         kind,
-        DependencyKind::Extends | DependencyKind::ConstPreload | DependencyKind::Preload
+        DependencyKind::Extends
+            | DependencyKind::ConstPreload
+            | DependencyKind::Preload
+            | DependencyKind::PreloadScene
     )
 }
 
 fn parse_project_files(root: &Path, files: &[ProjectFile]) -> Result<BTreeMap<String, ParsedFile>> {
-    let mut parsed = BTreeMap::new();
-
-    for file in files {
+    let parsed = crate::parallel::map(files, |file| {
         let absolute_path = root.join(&file.path);
         let content =
             fs::read_to_string(&absolute_path).map_err(|source| GdHealthError::ReadFile {
@@ -204,10 +208,9 @@ fn parse_project_files(root: &Path, files: &[ProjectFile]) -> Result<BTreeMap<St
         } else {
             ParsedFile::default()
         };
-        parsed.insert(file.path.clone(), parsed_file);
-    }
-
-    Ok(parsed)
+        Ok((file.path.clone(), parsed_file))
+    });
+    parsed.into_iter().collect()
 }
 
 fn collect_class_warnings(parsed_files: &BTreeMap<String, ParsedFile>) -> Vec<String> {
@@ -259,12 +262,13 @@ fn kind_rank(kind: &DependencyKind) -> usize {
         DependencyKind::ConstPreload => 1,
         DependencyKind::Preload => 2,
         DependencyKind::Load => 3,
-        DependencyKind::Scene => 4,
-        DependencyKind::Folder => 5,
-        DependencyKind::ClassName => 6,
-        DependencyKind::Autoload => 7,
-        DependencyKind::Type => 8,
-        DependencyKind::UnknownScriptReference => 9,
+        DependencyKind::PreloadScene => 4,
+        DependencyKind::Scene => 5,
+        DependencyKind::Folder => 6,
+        DependencyKind::ClassName => 7,
+        DependencyKind::Autoload => 8,
+        DependencyKind::Type => 9,
+        DependencyKind::UnknownScriptReference => 10,
     }
 }
 
@@ -462,7 +466,7 @@ mod tests {
                 ("hud.gd", "player.gd", "ClassName".to_string(), 2),
                 ("player.gd", "actor.gd", "Extends".to_string(), 2),
                 ("player.gd", "clock.gd", "Autoload".to_string(), 5),
-                ("player.gd", "hud.gd", "Scene".to_string(), 6),
+                ("player.gd", "hud.gd", "PreloadScene".to_string(), 6),
             ]
         );
         // hud.gd → player.gd → hud.gd, through a type and a scene.

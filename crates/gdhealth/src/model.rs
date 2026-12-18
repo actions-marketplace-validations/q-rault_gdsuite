@@ -46,6 +46,9 @@ pub enum DependencyKind {
     Type,
     /// A script of a scene or resource the script uses.
     Scene,
+    /// A script of a scene or resource the script preloads: it loads with
+    /// the script.
+    PreloadScene,
     /// A script of a folder the script loads from.
     Folder,
 }
@@ -160,6 +163,17 @@ pub struct SignalFlowReport {
     pub available: bool,
     pub files: Vec<SignalFileFlow>,
     pub unresolved_references: Vec<UnresolvedSignalReference>,
+    /// Each script that connects to a signal another script declares.
+    pub connections: Vec<SignalConnection>,
+}
+
+/// `from` connects, at `line`, to the signal `signal` that `to` declares.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SignalConnection {
+    pub from: String,
+    pub to: String,
+    pub signal: String,
+    pub line: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]

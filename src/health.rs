@@ -1,12 +1,16 @@
 //! Code health findings, as gdsuite shows them: one shape with lint and the
 //! compile check, so that editors list them all alike.
 
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    fs,
+    path::Path,
+};
 
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 
-use crate::process;
+use crate::{process, script_map};
 
 /// A gdhealth finding, in the shape of a `lint --report json` finding.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +74,13 @@ struct Graph {
     /// `path`.
     edges: Vec<(String, String, usize, &'static str)>,
     cycles: Vec<Vec<String>>,
+    /// `[from, to, line, signal]`: `from` connects to `signal` of `to`.
+    /// Only with the gdhealth built into gdsuite.
+    signals: Vec<(String, String, usize, String)>,
+    /// The scenes, resources and other files linked to the scripts, on the
+    /// same map, and their links (see `script_map::files`).
+    files: Vec<MapFile>,
+    file_links: Vec<(String, String, usize, &'static str)>,
 }
 
 #[derive(Debug, Serialize)]
@@ -77,6 +88,32 @@ struct Script {
     path: String,
     group: Option<String>,
     lines: usize,
+    #[serde(flatten)]
+    map: MapPlace,
+}
+
+#[derive(Debug, Serialize)]
+struct MapFile {
+    path: String,
+    kind: &'static str,
+    #[serde(flatten)]
+    map: MapPlace,
+}
+
+/// A script's or file's groups on the editor's map: its folder, the files it
+/// is most linked to, and one's own group when there are some; its shape's
+/// radius, and its place in the map of each grouping.
+#[derive(Debug, Serialize)]
+struct MapPlace {
+    folder: String,
+    cluster: String,
+    radius: f64,
+    place: (f64, f64),
+    cluster_place: (f64, f64),
+    #[serde(skip_serializing_if = "Option::is_none")]
+    custom: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    custom_place: Option<(f64, f64)>,
 }
 
 // gdhealth's reports; only the fields gdsuite uses.
@@ -121,6 +158,27 @@ struct GraphReport {
     files: Vec<GraphFile>,
     edges: Vec<GraphEdge>,
     cycles: Vec<Vec<String>>,
+    /// Each script's community: those linked to each other more than to
+    /// the rest.
+    #[serde(default)]
+    file_communities: Vec<Community>,
+    /// Not in gdhealth's graph: from its metrics, when there are some.
+    #[serde(skip)]
+    signals: Vec<SignalConnection>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SignalConnection {
+    from: String,
+    to: String,
+    signal: String,
+    line: usize,
+}
+
+#[derive(Debug, Deserialize)]
+struct Community {
+    id: String,
+    community_id: usize,
 }
 
 #[derive(Debug, Deserialize)]
@@ -147,7 +205,7 @@ fn how(kind: &str) -> &'static str {
         "Load" => "load",
         "ClassName" => "class",
         "Autoload" => "autoload",
-        "Scene" => "scene",
+        "Scene" | "PreloadScene" => "scene",
         "Folder" => "folder",
         _ => "path",
     }
@@ -155,7 +213,47 @@ fn how(kind: &str) -> &'static str {
 
 /// Runs gdhealth without Git history, which takes most of its time and no
 /// finding needs, and without writing the project's report.
-pub fn quick(gdhealth: &Path, root: &Path) -> Result<QuickReport> {
+/// `groups` are one's own groups for the map (see `script_map::custom_groups`).
+pub fn quick(
+    gdhealth: &Path,
+    root: &Path,
+    groups: &BTreeMap<String, Vec<String>>,
+) -> Result<QuickReport> {
+    let (report, graph) = if process::bundled_tool_name(gdhealth) == Some("gdhealth") {
+        analyze_here(root)?
+    } else {
+        analyze_with(gdhealth, root)?
+    };
+    let scripts: Vec<String> = graph.files.iter().map(|file| file.path.clone()).collect();
+    let files = script_map::files::project_files(root, &scripts);
+    Ok(quick_report(report, graph, files, groups))
+}
+
+/// gdhealth built into gdsuite: one analysis, without starting a program.
+fn analyze_here(root: &Path) -> Result<(Report, GraphReport)> {
+    use clap::Parser as _;
+    use gdhealth::cli::{Cli, Command};
+    let root_text = root.to_string_lossy();
+    let cli = Cli::try_parse_from(["gdhealth", "health", "--no-git", "--root", &root_text])?;
+    let Command::Health(options) = cli.command else {
+        unreachable!("parsed as `health`");
+    };
+    let config = gdhealth::config::Config::load_in(root)?;
+    let artifacts = gdhealth::health::build_health_artifacts(&config, &options)?;
+    // Read as gdhealth's JSON is, from the same fields.
+    let report = serde_json::from_value(serde_json::to_value(&artifacts.health)?)
+        .context("failed to read gdhealth's report")?;
+    let mut graph: GraphReport = serde_json::from_value(serde_json::to_value(&artifacts.graph)?)
+        .context("failed to read gdhealth's graph")?;
+    graph.signals = serde_json::from_value(serde_json::to_value(
+        &artifacts.metrics.signal_flow.connections,
+    )?)
+    .context("failed to read gdhealth's signals")?;
+    Ok((report, graph))
+}
+
+/// Another gdhealth: its report and its graph, from two runs.
+fn analyze_with(gdhealth: &Path, root: &Path) -> Result<(Report, GraphReport)> {
     let run = |args: &[&str]| -> Result<String> {
         let args = args.iter().map(ToString::to_string).collect::<Vec<_>>();
         let output = process::run(gdhealth, &args, root)?;
@@ -180,7 +278,24 @@ pub fn quick(gdhealth: &Path, root: &Path) -> Result<QuickReport> {
         serde_json::from_str(&report?).context("failed to read gdhealth's report")?;
     let graph: GraphReport = serde_json::from_str(&run(&["graph", "--format", "json"])?)
         .context("failed to read gdhealth's graph")?;
+    Ok((report, graph))
+}
 
+/// The radius of a file's shape on the map, at 100%.
+fn file_radius(kind: &str) -> f64 {
+    match kind {
+        "scene" => 5.5,
+        "resource" => 4.5,
+        _ => 4.0,
+    }
+}
+
+fn quick_report(
+    report: Report,
+    graph: GraphReport,
+    files: script_map::files::ProjectFiles,
+    groups: &BTreeMap<String, Vec<String>>,
+) -> QuickReport {
     let findings = findings(report);
     let errors = findings.iter().filter(|f| f.severity == "error").count();
     let summary = format!(
@@ -198,7 +313,105 @@ pub fn quick(gdhealth: &Path, root: &Path) -> Result<QuickReport> {
         .collect();
     let mut edges: Vec<_> = edges.into_iter().collect();
     edges.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
-    Ok(QuickReport {
+    let signals = (graph.signals.into_iter())
+        .map(|link| (link.from, link.to, link.line, link.signal))
+        .collect();
+    // The scripts, then the other files: one map for all.
+    let script_count = graph.files.len();
+    let paths: Vec<String> = (graph.files.iter().map(|file| file.path.clone()))
+        .chain(files.files.iter().map(|(path, _)| path.clone()))
+        .collect();
+    let index: HashMap<&str, usize> = (paths.iter().enumerate())
+        .map(|(i, path)| (path.as_str(), i))
+        .collect();
+    let script_links = edges.iter().map(|(from, to, ..)| (from, to));
+    let file_links = files.links.iter().map(|(from, to, ..)| (from, to));
+    let links: Vec<(usize, usize)> = script_links
+        .chain(file_links)
+        .filter_map(|(from, to)| Some((*index.get(from.as_str())?, *index.get(to.as_str())?)))
+        .collect();
+    let mut linked = vec![false; paths.len()];
+    for &(from, to) in &links {
+        linked[from] = true;
+        linked[to] = true;
+    }
+    let community: HashMap<&str, usize> = (graph.file_communities.iter())
+        .map(|item| (item.id.as_str(), item.community_id))
+        .collect();
+    let mut communities: Vec<Option<usize>> = (paths.iter())
+        .map(|path| community.get(path.as_str()).copied())
+        .collect();
+    // A file is in the community of most of the files it is linked to: the
+    // scripts first, then the scenes holding them.
+    for _ in 0..2 {
+        let mut votes: Vec<HashMap<usize, usize>> = vec![HashMap::new(); paths.len()];
+        for &(from, to) in &links {
+            for (file, other) in [(from, to), (to, from)] {
+                if file >= script_count
+                    && communities[file].is_none()
+                    && let Some(id) = communities[other]
+                {
+                    *votes[file].entry(id).or_default() += 1;
+                }
+            }
+        }
+        for (file, votes) in votes.into_iter().enumerate() {
+            let most = votes
+                .into_iter()
+                .max_by_key(|&(id, count)| (count, std::cmp::Reverse(id)));
+            if let Some((id, _)) = most {
+                communities[file] = Some(id);
+            }
+        }
+    }
+    let folders = script_map::folders(&paths);
+    let clusters = script_map::clusters(&communities, &folders, &linked);
+    let radii: Vec<f64> = (graph.files.iter())
+        .map(|file| script_map::radius(file.line_count))
+        .chain(files.files.iter().map(|(_, kind)| file_radius(kind)))
+        .collect();
+    let numbers = |names: &[String]| -> Vec<usize> {
+        let mut number: HashMap<&str, usize> = HashMap::new();
+        (names.iter())
+            .map(|name| {
+                let next = number.len();
+                *number.entry(name.as_str()).or_insert(next)
+            })
+            .collect()
+    };
+    let places = script_map::places(&numbers(&folders), &radii, &links);
+    let cluster_places = script_map::places(&numbers(&clusters), &radii, &links);
+    let (custom, custom_places) = if groups.is_empty() {
+        (vec![None; paths.len()], vec![None; paths.len()])
+    } else {
+        let custom = script_map::custom_groups(&paths, groups);
+        let places = script_map::places(&numbers(&custom), &radii, &links);
+        (
+            custom.into_iter().map(Some).collect(),
+            places.into_iter().map(Some).collect(),
+        )
+    };
+    let mut map = (folders.into_iter().zip(clusters).zip(radii))
+        .zip(places.into_iter().zip(cluster_places))
+        .zip(custom.into_iter().zip(custom_places))
+        .map(
+            |((((folder, cluster), radius), (place, cluster_place)), (custom, custom_place))| {
+                MapPlace {
+                    folder,
+                    cluster,
+                    radius: (radius * 10.0).round() / 10.0,
+                    place,
+                    cluster_place,
+                    custom,
+                    custom_place,
+                }
+            },
+        );
+    let script_places: Vec<MapPlace> = map.by_ref().take(script_count).collect();
+    let map_files = (files.files.into_iter().zip(map))
+        .map(|((path, kind), map)| MapFile { path, kind, map })
+        .collect();
+    QuickReport {
         status: "ok",
         success: true,
         summary,
@@ -207,16 +420,21 @@ pub fn quick(gdhealth: &Path, root: &Path) -> Result<QuickReport> {
             scripts: graph
                 .files
                 .into_iter()
-                .map(|file| Script {
+                .zip(script_places)
+                .map(|(file, map)| Script {
                     path: file.path,
                     group: file.group,
                     lines: file.line_count,
+                    map,
                 })
                 .collect(),
             edges,
             cycles: graph.cycles.into_iter().filter(|c| c.len() > 1).collect(),
+            signals,
+            files: map_files,
+            file_links: files.links,
         },
-    })
+    }
 }
 
 /// The findings of the `health.json` gdhealth wrote at `path`; none when it
@@ -257,8 +475,12 @@ fn convert(finding: Finding) -> Option<HealthFinding> {
     Some(HealthFinding {
         line: finding.line.unwrap_or(1),
         column: 1,
-        // gdhealth's info, such as a cycle Godot 4 loads fine, is no warning.
+        // An error is a bug, such as a cycle that makes a scene load empty.
+        // A measure past its critical limit is code to improve, not a bug:
+        // a warning. gdhealth's info, such as a script that could be split,
+        // is no warning.
         severity: match finding.severity.as_str() {
+            "critical" if finding.rule_id.ends_with("_threshold") => "warning",
             "critical" => "error",
             "info" => "info",
             _ => "warning",
@@ -329,11 +551,80 @@ mod tests {
     }
 
     #[test]
+    fn the_built_in_gdhealth_gives_the_map_in_one_analysis() {
+        let project = tempfile::tempdir().unwrap();
+        let write = |path: &str, text: &str| {
+            let path = project.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        write("project.godot", "config_version=5\n");
+        write(
+            "player/player.gd",
+            "class_name Player\nextends Node\nsignal died\n",
+        );
+        write(
+            "player/hud.gd",
+            "extends Node\nvar player: Player\nfunc _ready():\n    player.died.connect(hide)\n",
+        );
+        write("enemies/slime.gd", "extends Node\nvar target: Player\n");
+        write("alone.gd", "extends Node\n");
+
+        let gdhealth = process::bundled_tool_path("gdhealth");
+        let report =
+            serde_json::to_value(quick(&gdhealth, project.path(), &BTreeMap::new()).unwrap())
+                .unwrap();
+        let scripts = report["graph"]["scripts"].as_array().unwrap();
+        let script = |path: &str| {
+            scripts
+                .iter()
+                .find(|script| script["path"] == path)
+                .unwrap_or_else(|| panic!("{path} in {scripts:?}"))
+        };
+        assert_eq!(script("player/hud.gd")["folder"], "player");
+        assert_eq!(script("enemies/slime.gd")["folder"], "enemies");
+        assert_eq!(script("alone.gd")["cluster"], script_map::UNLINKED);
+        assert_ne!(script("player/hud.gd")["cluster"], script_map::UNLINKED);
+        // Every script has a place in each map, and none shares one.
+        let places: BTreeSet<String> = scripts
+            .iter()
+            .map(|script| script["place"].to_string())
+            .collect();
+        assert_eq!(places.len(), 4, "{scripts:?}");
+        assert!(
+            scripts
+                .iter()
+                .all(|script| script["cluster_place"].is_array())
+        );
+        // Without groups of one's own, none.
+        assert!(script("alone.gd").get("custom").is_none());
+        let groups = BTreeMap::from([("Player".to_string(), vec!["player/".to_string()])]);
+        let grouped = serde_json::to_value(quick(&gdhealth, project.path(), &groups).unwrap());
+        let grouped = grouped.unwrap();
+        let custom = |path: &str| {
+            let scripts = grouped["graph"]["scripts"].as_array().unwrap();
+            let script = scripts
+                .iter()
+                .find(|script| script["path"] == path)
+                .unwrap();
+            assert!(script["custom_place"].is_array());
+            script["custom"].clone()
+        };
+        assert_eq!(custom("player/hud.gd"), "Player");
+        assert_eq!(custom("alone.gd"), script_map::UNGROUPED);
+        // The HUD listens to the player's signal.
+        assert_eq!(
+            report["graph"]["signals"],
+            serde_json::json!([["player/hud.gd", "player/player.gd", 4, "died"]])
+        );
+    }
+
+    #[test]
     fn findings_read_like_lint_findings() {
         let found = read(
             r#"{"policy_findings": [
                 {"rule_id": "function_lines_threshold", "severity": "critical",
-                 "message": "a/b.gd::_ready spans 90 lines (warn 40, critical 80)",
+                 "message": "a/b.gd::_ready spans 110 lines (warn 50, critical 100)",
                  "file": "a/b.gd", "line": 12, "related_files": ["a/b.gd"],
                  "hints": [{"line": 20, "text": "Lines 20–50: this for block is 31 lines."}]},
                 {"rule_id": "split-file-candidate", "severity": "info",
@@ -348,11 +639,12 @@ mod tests {
                  "message": "a/b.gd::_ready has 6 parameters (warn 5)",
                  "file": "a/b.gd", "line": 12, "related_files": ["a/b.gd"]}]}"#,
         );
-        // Lint reports a script's length and a function's parameters.
+        // Lint reports a script's length and a function's parameters. A
+        // measure past its critical limit is no bug: a warning.
         assert_eq!(found.len(), 2);
         assert_eq!(
             found[0].line_text(),
-            "a/b.gd:12:1: error[function-lines]: _ready() spans 90 lines (warn 40, critical 80)"
+            "a/b.gd:12:1: warning[function-lines]: _ready() spans 110 lines (warn 50, critical 100)"
         );
         assert!(found[0].related.is_empty());
         assert_eq!(
@@ -376,7 +668,7 @@ mod tests {
     fn a_cycle_names_its_scripts_and_a_script_loading_itself_is_none() {
         let found = read(
             r#"{"policy_findings": [
-                {"rule_id": "cycle_detected", "severity": "info",
+                {"rule_id": "cycle_detected", "severity": "critical",
                  "message": "dependency cycle detected: a.gd -> b.gd",
                  "file": "a.gd", "line": null, "related_files": ["a.gd", "b.gd"],
                  "suggested_fix": {"kind": "BreakCycle", "cut_edges": [["b.gd", "a.gd"]]}},
@@ -386,7 +678,8 @@ mod tests {
         );
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].rule, "cycle-detected");
-        assert_eq!(found[0].severity, "info");
+        // A cycle that makes a scene load empty is a bug.
+        assert_eq!(found[0].severity, "error");
         assert_eq!(found[0].related, ["b.gd"]);
         assert_eq!(
             found[0].suggestion.as_deref(),

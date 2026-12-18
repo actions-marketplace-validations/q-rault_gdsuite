@@ -1,14 +1,13 @@
-use crate::analysis::{
-    analyze_file_graph, build_entity_metrics, build_entity_scan, compute_tfidf_scores,
-};
+use crate::analysis::{build_entity_metrics, build_entity_scan, compute_tfidf_scores};
 use crate::cli::CommandOptions;
 use crate::config::Config;
 use crate::duplication;
 use crate::error::{GdHealthError, Result};
 use crate::graph::build_graph;
 use crate::isolate::isolate;
-use crate::model::{FileMetric, FunctionMetric, MetricsReport, OutputMetadata};
-use crate::model::{SignalFileFlow, SignalFlowReport, SignalOperation, UnresolvedSignalReference};
+use crate::model::UnresolvedSignalReference;
+use crate::model::{FileMetric, FunctionMetric, GraphReport, MetricsReport, OutputMetadata};
+use crate::model::{SignalConnection, SignalFileFlow, SignalFlowReport, SignalOperation};
 use crate::parser::signal_flow::analyze_signal_flow_tree;
 use crate::parser::structure::{self, FunctionKind};
 use std::collections::BTreeMap;
@@ -19,11 +18,20 @@ pub(crate) use crate::parser::structure::SymbolSpan;
 
 pub fn compute_metrics(config: &Config, options: &CommandOptions) -> Result<MetricsReport> {
     let graph = build_graph(config, options)?;
+    compute_metrics_of(config, options, &graph)
+}
+
+/// The metrics of the project whose graph, from `build_graph`, is `graph`:
+/// the graph and its communities are not built again.
+pub fn compute_metrics_of(
+    config: &Config,
+    options: &CommandOptions,
+    graph: &GraphReport,
+) -> Result<MetricsReport> {
     let root = options.root.as_path();
-    let file_graph_analysis = analyze_file_graph(&graph);
-    let tfidf_scores = compute_tfidf_scores(root, &graph)?;
-    let community_by_file = file_graph_analysis
-        .communities
+    let tfidf_scores = compute_tfidf_scores(root, graph)?;
+    let community_by_file = graph
+        .file_communities
         .iter()
         .map(|item| (item.id.as_str(), item.community_id))
         .collect::<BTreeMap<_, _>>();
@@ -36,16 +44,25 @@ pub fn compute_metrics(config: &Config, options: &CommandOptions) -> Result<Metr
     let mut signal_files = Vec::new();
     let mut unresolved_signal_references = Vec::new();
 
-    for file in &graph.files {
+    let mut outgoing_counts = BTreeMap::<&str, usize>::new();
+    for edge in &graph.edges {
+        *outgoing_counts.entry(edge.from.as_str()).or_default() += 1;
+    }
+    // Each file is read and analyzed on its own: on every core.
+    let analyzed = crate::parallel::map(&graph.files, |file| {
         let content = read_file(root, &file.path)?;
         let tree = gdsyntax::parse(content);
-        let analysis = analyze_tree(&tree);
-        let signal_flow = analyze_signal_flow_tree(&file.path, &tree);
-        let outgoing_dependency_count = graph
-            .edges
-            .iter()
-            .filter(|edge| edge.from == file.path)
-            .count();
+        Ok::<_, GdHealthError>((
+            analyze_tree(&tree),
+            analyze_signal_flow_tree(&file.path, &tree),
+        ))
+    });
+    for (file, analyzed) in graph.files.iter().zip(analyzed) {
+        let (analysis, signal_flow) = analyzed?;
+        let outgoing_dependency_count = outgoing_counts
+            .get(file.path.as_str())
+            .copied()
+            .unwrap_or(0);
         let incoming_dependency_count = incoming_counts.get(&file.path).copied().unwrap_or(0);
         let cycle_count = cycle_memberships.get(&file.path).copied().unwrap_or(0);
 
@@ -137,7 +154,7 @@ pub fn compute_metrics(config: &Config, options: &CommandOptions) -> Result<Metr
         });
     }
 
-    credit_signals_to_declarers(
+    let signal_connections = credit_signals_to_declarers(
         &mut file_metrics,
         &mut signal_files,
         &mut unresolved_signal_references,
@@ -179,12 +196,21 @@ pub fn compute_metrics(config: &Config, options: &CommandOptions) -> Result<Metr
             ))
     });
 
-    let entity_scan = build_entity_scan(root, &graph, &file_metrics)?;
-    let entity_metrics = build_entity_metrics(&entity_scan, &file_metrics);
+    // `build_graph` scanned the entities already, the same way: the scan
+    // doesn't use the file metrics.
+    let scanned;
+    let entity_scan = match &graph.entity_scan {
+        Some(scan) => scan,
+        None => {
+            scanned = build_entity_scan(root, graph, &file_metrics)?;
+            &scanned
+        }
+    };
+    let entity_metrics = build_entity_metrics(entity_scan, &file_metrics);
 
     let duplication_config = config.duplication.clone();
     let duplication_report = isolate("duplication", || {
-        duplication::detect(root, &graph, &duplication_config)
+        duplication::detect(root, graph, &duplication_config)
     });
 
     Ok(MetricsReport {
@@ -197,6 +223,7 @@ pub fn compute_metrics(config: &Config, options: &CommandOptions) -> Result<Metr
             available: true,
             files: signal_files,
             unresolved_references: unresolved_signal_references,
+            connections: signal_connections,
         },
         duplication: duplication_report,
     })
@@ -206,12 +233,13 @@ pub fn compute_metrics(config: &Config, options: &CommandOptions) -> Result<Metr
 /// one script alone declares a signal of that name, the connection (or emit)
 /// is that script's, and is no longer unresolved. What stays unresolved is
 /// mostly the engine's signals, `pressed` or `timeout`, or a name that more
-/// than one script declares.
+/// than one script declares. Returns the connections so credited to another
+/// script, in order.
 fn credit_signals_to_declarers(
     file_metrics: &mut [FileMetric],
     signal_files: &mut [SignalFileFlow],
     unresolved: &mut Vec<UnresolvedSignalReference>,
-) {
+) -> Vec<SignalConnection> {
     let mut declarers = BTreeMap::<&str, Vec<usize>>::new();
     for (index, flow) in signal_files.iter().enumerate() {
         for signal in &flow.declarations {
@@ -220,6 +248,7 @@ fn credit_signals_to_declarers(
     }
     let mut credits = Vec::new();
     let mut kept = Vec::new();
+    let mut connections = Vec::new();
     for reference in unresolved.drain(..) {
         let declarer = reference
             .signal
@@ -228,11 +257,24 @@ fn credit_signals_to_declarers(
             .filter(|files| files.len() == 1)
             .map(|files| files[0]);
         match declarer {
-            Some(index) => credits.push((index, reference.file.clone(), reference.operation)),
+            Some(index) => {
+                let to = &signal_files[index].file;
+                if reference.operation == SignalOperation::Connect && *to != reference.file {
+                    connections.push(SignalConnection {
+                        from: reference.file.clone(),
+                        to: to.clone(),
+                        signal: reference.signal.clone().unwrap_or_default(),
+                        line: reference.line,
+                    });
+                }
+                credits.push((index, reference.file.clone(), reference.operation));
+            }
             None => kept.push(reference),
         }
     }
     *unresolved = kept;
+    connections.sort();
+    connections.dedup();
     for (index, from, operation) in credits {
         let flow = &mut signal_files[index];
         match operation {
@@ -250,6 +292,7 @@ fn credit_signals_to_declarers(
             metric.unresolved_signal_reference_count -= 1;
         }
     }
+    connections
 }
 
 fn read_file(root: &Path, path: &str) -> Result<String> {
