@@ -120,7 +120,7 @@ const MATH_UTILITIES: [&str; 78] = [
 
 /// GDScript's own utility functions (`GDScriptUtilityFunctions`) and their
 /// return types, plus `preload` and `assert` (`get_public_functions`).
-const GDSCRIPT_FUNCTIONS: &[(&str, &str)] = &[
+pub(crate) const GDSCRIPT_FUNCTIONS: &[(&str, &str)] = &[
     ("convert", "Variant"),
     ("type_exists", "bool"),
     ("char", "String"),
@@ -318,6 +318,8 @@ pub struct Analyzer<'a> {
     external_failed: HashSet<(String, String)>,
     resolved: HashSet<NodeId>,
     owner_class: HashMap<NodeId, NodeId>,
+    /// Classes in the lowered tree, including classes kept by parser recovery.
+    class_nodes: Vec<NodeId>,
     /// Constant expressions whose value the port doesn't hold, only the
     /// type (`Color.RED`): constant for checks, never folded.
     opaque_constants: HashSet<NodeId>,
@@ -656,6 +658,7 @@ impl<'a> Analyzer<'a> {
             external_failed: HashSet::new(),
             resolved: HashSet::new(),
             owner_class: HashMap::new(),
+            class_nodes: Vec::new(),
             opaque_constants: HashSet::new(),
             inheritance_failed: false,
             undeclared: HashSet::new(),
@@ -692,6 +695,15 @@ impl<'a> Analyzer<'a> {
         if self.counts_usages() {
             self.forget_parser_usages();
         }
+        self.class_nodes = self
+            .p
+            .tree
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| matches!(node.kind, Kind::Class(_)))
+            .map(|(index, _)| NodeId(index as u32))
+            .collect();
         self.collect_owners(head);
         self.resolve_class_inheritance_recursive(head);
         if self.inheritance_failed {
@@ -934,6 +946,21 @@ impl<'a> Analyzer<'a> {
         }
     }
 
+    /// Record global names separately from the references used by rename.
+    fn record_project_name(&mut self, at: NodeId, name: &str, autoload: bool) {
+        if let Some(path) = self.project.and_then(|project| {
+            if autoload {
+                project.singleton_path(name)
+            } else {
+                project.class_path(name)
+            }
+        }) {
+            self.p
+                .project_name_refs
+                .push((at, path.to_string(), autoload));
+        }
+    }
+
     /// The meta type of a global class (`make_global_class_meta_type`).
     fn global_class_meta_type(&mut self, name: &str) -> DataType {
         match self.project.and_then(|p| p.class_path(name)) {
@@ -1143,12 +1170,14 @@ impl<'a> Analyzer<'a> {
             index = 1;
             let name = self.name(id);
             if self.is_global_class(&name) {
+                self.record_project_name(id, &name, false);
                 base = self.global_class_meta_type(&name);
                 if let Some(path) = self.project.and_then(|p| p.class_path(&name)) {
                     let path = path.to_string();
                     self.warn_missing_tool(class, &path);
                 }
             } else if self.is_autoload(&name) {
+                self.record_project_name(id, &name, true);
                 let singleton = self.project.and_then(|p| p.singleton_path(&name));
                 base = match singleton.map(str::to_string) {
                     Some(path) if path.ends_with(".gd") => self.script_head_type(&path),
@@ -3426,8 +3455,10 @@ impl<'a> Analyzer<'a> {
         } else if name == "Object" || self.e.class_exists(&name) {
             DataType::native(&name, TypeSource::AnnotatedExplicit)
         } else if self.is_global_class(&name) {
+            self.record_project_name(first, &name, false);
             self.global_class_meta_type(&name)
         } else if self.is_autoload(&name) {
+            self.record_project_name(first, &name, true);
             match self.singleton_script(&name) {
                 Some(path) => self.script_head_type(&path),
                 None => return DataType::unknown(),
@@ -5728,11 +5759,13 @@ impl<'a> Analyzer<'a> {
             return;
         }
         if self.is_global_class(&name) {
+            self.record_project_name(id, &name, false);
             let t = self.global_class_meta_type(&name);
             self.set_dt(id, t);
             return;
         }
         if self.is_autoload(&name) {
+            self.record_project_name(id, &name, true);
             // At least a Node in Godot; typed here only when it is a script.
             let t = match self.singleton_script(&name) {
                 Some(path) => {
@@ -8239,15 +8272,11 @@ impl<'a> Analyzer<'a> {
         }
     }
 
-    /// The port doesn't type script objects yet, so an attribute named like
-    /// a member counts as a use of that member, as in Godot.
+    /// An attribute named like a member counts as a use of that member.
     fn count_member_usage(&mut self, name: &str) {
-        for i in 0..self.p.tree.nodes.len() {
-            let id = NodeId(i as u32);
-            if let Kind::Class(c) = &self.p.tree[id].kind
-                && let Some(m) = c.get_member(name).cloned()
-            {
-                match &mut self.p.tree[m.node].kind {
+        for &class in &self.class_nodes {
+            if let Some(node) = self.p.tree.class(class).get_member(name).map(|m| m.node) {
+                match &mut self.p.tree[node].kind {
                     Kind::Variable { a, .. } => a.usages += 1,
                     Kind::Signal { usages, .. } => *usages += 1,
                     _ => {}
