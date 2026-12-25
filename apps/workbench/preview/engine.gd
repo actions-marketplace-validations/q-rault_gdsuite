@@ -12,6 +12,8 @@ const LiveValue = preload("live_value.gd")
 const NumberRange = preload("number_range.gd")
 const CellPainter = preload("cell_painter.gd")
 const TileSetEditor = preload("tile_set_editor.gd")
+const SpriteFramesView = preload("sprite_frames.gd")
+const Particles = preload("particles.gd")
 const AnimationCalls = preload("animation_calls.gd")
 const ProjectSettingsEditor = preload("project_settings.gd")
 const AudioBuses = preload("audio_buses.gd")
@@ -77,6 +79,7 @@ var metal_copy := false
 var world: Node
 var canvas := CanvasPreview.new()
 var painter := CellPainter.new()
+var particles := Particles.new()
 ## The sounds of the animation being previewed.
 var sounds := AnimationCalls.new()
 var control_characters := RegEx.create_from_string("[\\x01-\\x1f]")
@@ -360,6 +363,12 @@ func _detach_scripts(node: Node) -> void:
 	# Like Godot's editor, the preview stays silent.
 	if node is AudioStreamPlayer or node is AudioStreamPlayer2D or node is AudioStreamPlayer3D:
 		node.set("autoplay", false)
+	if Particles.handles(node):
+		# A burst that ends turns it off, but the scene still has it on.
+		node.set_meta(&"__workbench_emitting", node.get("emitting"))
+	if node is AnimatedSprite2D or node is AnimatedSprite3D:
+		# It starts to play once ready: it then goes back to the frame of its scene.
+		node.ready.connect(_still_sprite.bind(node, node.get("animation"), node.get("frame"), node.get("frame_progress")), CONNECT_ONE_SHOT)
 	for child in node.get_children():
 		_detach_scripts(child)
 
@@ -546,6 +555,7 @@ func _reload_scene(payload: Variant) -> void:
 	_set_selection([], false)
 	canvas.clear_selection()
 	painter.attach(null)
+	particles.forget()
 	_free_scene(world)
 	world = candidate
 	_read_inheritance(packed)
@@ -768,13 +778,15 @@ func _optics(node: Node) -> Variant:
 		}
 	return null
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
 	_tell_view()
+	if world is CanvasItem:
+		particles.follow(world, canvas.selected)
 	sounds.settle()
 	var levels: Variant = audio_buses.levels()
 	if levels != null:
 		_report({"kind": "audio_levels", "levels": levels})
-	for line: String in bridge.wait_input(35 if unfinished == 0 else 4):
+	for line: String in bridge.wait_input(4 if unfinished > 0 else 12 if particles.live() else 35):
 		var split := line.find(" ")
 		var kind := line if split < 0 else line.left(split)
 		var tail := "" if split < 0 else line.substr(split + 1)
@@ -877,6 +889,19 @@ func _process(_delta: float) -> void:
 					if not cancelled:
 						canvas.move_gesture(Vector2(float(part[1]), float(part[2])), int(part[3]))
 					_canvas_end(cancelled)
+			"particles_pause":
+				particles.pause(part[0] == "1")
+			"particles_restart":
+				var emitter := world.get_node_or_null(NodePath(str(JSON.parse_string(tail)))) if world else null
+				if Particles.handles(emitter):
+					particles.restart(emitter)
+			"particles_area":
+				# It answers later, once the particles have gone their way.
+				_measure_particles(JSON.parse_string(tail))
+			"particles_mask":
+				_answer(kind, tail, _mask_particles)
+			"particles_convert":
+				_answer(kind, tail, _convert_particles)
 			"cells_start":
 				_start_cells(JSON.parse_string(tail))
 			"cells_stop":
@@ -889,6 +914,14 @@ func _process(_delta: float) -> void:
 				_describe_tile_set(JSON.parse_string(tail))
 			"tile_set_edit":
 				_answer(kind, tail, _edit_tile_set)
+			"sprite_frames":
+				_describe_sprite_frames(JSON.parse_string(tail))
+			"sprite_show":
+				_show_sprite(JSON.parse_string(tail))
+			"picture_files":
+				_answer(kind, tail, _describe_picture_files)
+			"region":
+				_answer(kind, tail, _describe_region)
 			"cells_refused":
 				if painter.active() and painted_before != null:
 					painter.restore(painted_before)
@@ -897,7 +930,14 @@ func _process(_delta: float) -> void:
 					var down := Vector2(float(part[1]), float(part[2]))
 					_activate_view(_view_at(down))
 					painter.camera = camera
-					painter.begin(int(part[0]), _local(down))
+					painter.begin(int(part[0]), _local(down), int(part[3]))
+				else:
+					_report({"kind": "cells_end", "id": int(part[0])})
+			"cells_act":
+				# What a key asks of the selected cells ends as a stroke does.
+				if painter.active():
+					painter.act(int(part[0]), str(part[1]))
+					_end_cells(int(part[0]), false)
 				else:
 					_report({"kind": "cells_end", "id": int(part[0])})
 			"cells_move":
@@ -1191,6 +1231,12 @@ func _process(_delta: float) -> void:
 	if unfinished > 0 and not draw_queued:
 		unfinished -= 1
 		dirty = true
+	if world is CanvasItem and particles.live():
+		dirty = true
+		var seen := particles.look(delta)
+		if not seen.is_empty():
+			seen.kind = "particles_area"
+			_report(seen)
 	if dirty and targets and world and not draw_queued:
 		dirty = false
 		draw_queued = true
@@ -1245,7 +1291,8 @@ func _draw_frame() -> void:
 		effect.target = targets[slot]
 	for picture: Dictionary in previews.before_draw():
 		_report_preview(picture)
-	RenderingServer.force_draw(false)
+	# Particles of the graphics card move by the time of a draw.
+	RenderingServer.force_draw(false, get_process_delta_time() if world is CanvasItem and particles.live() else 0.0)
 	if previews.busy():
 		RenderingServer.force_sync()
 		for picture: Dictionary in previews.after_draw():
@@ -1946,6 +1993,8 @@ func _start_cells(payload: Dictionary) -> void:
 	if not palette.is_empty():
 		palette["kind"] = "cells_palette"
 		_report(palette)
+	# An undo may have brought another selection back.
+	_report({"kind": "cells_chosen", "path": painter.path, "count": painter.chosen.size()})
 
 ## Shows the TileSet of a layer. `signature` is the one the host has: the same
 ## is only said to be so, and a picture goes only once.
@@ -2013,11 +2062,158 @@ func _edit_tile_set(payload: Variant) -> void:
 	reply.merge({"file": place.file, "set": id_of.call(set)})
 	_report(reply)
 
+## Shows the SpriteFrames of an animated sprite, in 2D or in 3D. An image goes only once.
+func _describe_sprite_frames(payload: Dictionary) -> void:
+	var path := str(payload.path)
+	var node := world.get_node_or_null(NodePath(path)) if world else null
+	var frames := node.get("sprite_frames") as SpriteFrames if node else null
+	var found := {"kind": "sprite_frames", "path": path, "present": frames != null, "readonly": "", "file": "", "set": "", "autoplay": "", "clips": []}
+	var textures := []
+	if frames:
+		var id := _embedded_id(frames)
+		found.file = _resource_file(frames) if id.is_empty() else ""
+		found.set = id
+		if id.is_empty() and found.file.is_empty():
+			found.readonly = "Ce SpriteFrames vient d’une scène instanciée ou d’un fichier binaire. Il se lit seulement."
+		elif not _properties_editable(node):
+			found.readonly = "Ce nœud vient d’une scène instanciée. Son SpriteFrames se lit seulement."
+		found.autoplay = str(node.get("autoplay"))
+		found.clips = SpriteFramesView.describe(frames, textures)
+	found.pictures = SpriteFramesView.pictures(textures, payload.pictures)
+	_report(found)
+
+## Stops a sprite that played by itself, as in Godot's editor.
+func _still_sprite(node: Node, clip: StringName, frame: int, progress: float) -> void:
+	if node.call("is_playing"):
+		node.call("pause")
+		node.set("animation", clip)
+		node.call("set_frame_and_progress", frame, progress)
+
+## Shows a frame while the host plays an animation; without one, the node is as its scene has it.
+func _show_sprite(payload: Dictionary) -> void:
+	var node := world.get_node_or_null(NodePath(str(payload.path))) if world else null
+	if not node or not "sprite_frames" in node:
+		return
+	if not node.has_meta(&"__workbench_sprite"):
+		node.set_meta(&"__workbench_sprite", [node.get("animation"), node.get("frame")])
+	var shown: Array = node.get_meta(&"__workbench_sprite")
+	var clip := StringName(str(payload.clip))
+	if clip.is_empty():
+		node.remove_meta(&"__workbench_sprite")
+	elif node.get("sprite_frames") and (node.get("sprite_frames") as SpriteFrames).has_animation(clip):
+		shown = [clip, int(payload.frame)]
+	node.set("animation", shown[0])
+	node.set("frame", shown[1])
+	dirty = true
+
+## The images of the project that go into frames: how a scene names them, and their pixels.
+func _describe_picture_files(payload: Variant) -> void:
+	var reply := {"kind": "picture_files", "request": int(payload.get("request", 0)) if payload is Dictionary else 0, "files": []}
+	var textures := []
+	for file: String in payload.files:
+		var texture := ResourceLoader.load(file) as Texture2D if ResourceLoader.exists(file) else null
+		if not texture:
+			reply.error = "%s n’est pas une image du projet." % file.get_file()
+			break
+		var uid := ResourceLoader.get_resource_uid(file)
+		textures.append(texture)
+		reply.files.append({"kind": _external_type(texture), "uid": ResourceUID.id_to_text(uid) if uid != ResourceUID.INVALID_ID else "", "path": file,
+			"picture": SpriteFramesView.key(texture)})
+	reply.pictures = SpriteFramesView.pictures(textures if payload.pixels else [], payload.pictures)
+	_report(reply)
+
+## Shows the region of the texture that a property of a node, or of one of its resources, holds.
+func _describe_region(payload: Variant) -> void:
+	var reply := {"kind": "region", "request": int(payload.get("request", 0)) if payload is Dictionary else 0}
+	var node := world.get_node_or_null(NodePath(str(payload.path))) if world else null
+	var target := _resolve(node, str(payload.property), true) if node else {}
+	var object: Object = target.get("object")
+	if object:
+		reply.merge(SpriteFramesView.describe_region(object, str(target.property)))
+	else:
+		reply.error = "Cette région n’est plus dans la scène."
+	if reply.has("texture"):
+		reply.pictures = SpriteFramesView.pictures([reply.texture], payload.pictures)
+		reply.erase("texture")
+	_report(reply)
+
+## Finds the particles of a request, which this scene must hold.
+func _particles_of(payload: Variant, reply: Dictionary) -> Node2D:
+	var node := world.get_node_or_null(NodePath(str(payload.path))) as Node2D if world else null
+	if not Particles.handles(node):
+		reply.error = "Ces particules ne sont plus dans la scène."
+		return null
+	return node
+
+## Looks for some seconds where particles go. The answer comes at the end.
+func _measure_particles(payload: Variant) -> void:
+	var reply := {"kind": "particles_area", "request": int(payload.get("request", 0)) if payload is Dictionary else 0}
+	var node := _particles_of(payload, reply) as GPUParticles2D
+	if node:
+		particles.begin_measure(reply.request, node, clampf(float(payload.seconds), 0.1, 25.0))
+	else:
+		_report(reply)
+
+## Makes the particles start from the pixels of an image: the lines of the node,
+## or a scene whose only node has a material with the new textures.
+func _mask_particles(payload: Variant) -> void:
+	var reply := {"kind": "particles_mask", "request": int(payload.get("request", 0)) if payload is Dictionary else 0}
+	var node := _particles_of(payload, reply)
+	var material := (node as GPUParticles2D).process_material as ParticleProcessMaterial if node is GPUParticles2D else null
+	if node is GPUParticles2D and not material:
+		reply.error = "Ces particules n’ont pas de ParticleProcessMaterial."
+	elif node:
+		reply.merge(Particles.mask(payload))
+	if reply.has("error"):
+		_report(reply)
+		return
+	var changes := Particles.cpu_changes(reply) if not material else Particles.gpu_changes(reply)
+	for key: String in ["points", "normals", "colors"]:
+		reply.erase(key)
+	if not material:
+		var copy := node.duplicate(0) as Node2D
+		var lines := []
+		for name: String in changes:
+			var before: Variant = node.get(name)
+			copy.set(name, changes[name])
+			lines.append({"name": name, "before": _scene_text(before, node),
+				"after": null if _same_value(changes[name], _property_default(node, name)) else _scene_text(changes[name], node)})
+		reply.node = {"path": str(payload.path), "changes": lines, "order": _stored_order(copy, "", null)}
+		copy.free()
+	else:
+		reply.resource = _embedded_id(material)
+		reply.file = _resource_file(material) if str(reply.resource).is_empty() else ""
+		if str(reply.resource).is_empty() and str(reply.file).is_empty():
+			reply.error = "Ce matériau vient d’une scène instanciée ou d’un fichier binaire. Il se lit seulement."
+		else:
+			var donor := GPUParticles2D.new()
+			donor.process_material = ParticleProcessMaterial.new()
+			var whole := material.duplicate() as ParticleProcessMaterial
+			for name: String in changes:
+				donor.process_material.set(name, changes[name])
+				whole.set(name, changes[name])
+			reply.donor = Particles.text_of(donor)
+			reply.names = changes.keys()
+			reply.order = _stored_order(whole, "", null)
+			donor.free()
+	_report(reply)
+
+## The same particles on the other processor, in a scene of their own.
+func _convert_particles(payload: Variant) -> void:
+	var reply := {"kind": "particles_convert", "request": int(payload.get("request", 0)) if payload is Dictionary else 0}
+	var node := _particles_of(payload, reply)
+	if node:
+		var copy := Particles.converted(node, _scene_value)
+		reply.path = str(payload.path)
+		reply.donor = Particles.text_of(copy)
+		copy.free()
+	_report(reply)
+
 ## Answers a stroke with the line of its cells before and after, for the host to write.
 func _end_cells(id: int, cancelled: bool) -> void:
 	var result := painter.finish(cancelled)
 	var reply := {"kind": "cells_end", "id": id, "path": painter.path, "property": painter.property()}
-	for key: String in ["error", "picked"]:
+	for key: String in ["error", "picked", "chosen", "pasting"]:
 		if result.has(key):
 			reply[key] = result[key]
 	if result.has("after"):
@@ -2989,7 +3185,7 @@ func _inspector_hidden(node: Node, name: String) -> bool:
 
 const INSPECTOR_KINDS := {TYPE_BOOL: "bool", TYPE_INT: "int", TYPE_FLOAT: "float", TYPE_STRING: "string",
 	TYPE_STRING_NAME: "string", TYPE_VECTOR2: "vector2", TYPE_VECTOR3: "vector3", TYPE_COLOR: "color",
-	TYPE_VECTOR2I: "vector2", TYPE_VECTOR3I: "vector3", TYPE_VECTOR4: "vector4", TYPE_NODE_PATH: "nodepath"}
+	TYPE_VECTOR2I: "vector2", TYPE_VECTOR3I: "vector3", TYPE_VECTOR4: "vector4", TYPE_RECT2: "rect2", TYPE_NODE_PATH: "nodepath"}
 ## The element type of each packed array.
 const PACKED_ELEMENTS := {TYPE_PACKED_BYTE_ARRAY: TYPE_INT, TYPE_PACKED_INT32_ARRAY: TYPE_INT,
 	TYPE_PACKED_INT64_ARRAY: TYPE_INT, TYPE_PACKED_FLOAT32_ARRAY: TYPE_FLOAT, TYPE_PACKED_FLOAT64_ARRAY: TYPE_FLOAT,
@@ -3112,6 +3308,9 @@ func _field_value(type: int, raw: Variant, node: Node) -> Variant:
 		TYPE_VECTOR4:
 			var vector := Vector4(float(raw[0]), float(raw[1]), float(raw[2]), float(raw[3])) if raw is Array and raw.size() == 4 else Vector4.INF
 			return vector if vector.is_finite() else null
+		TYPE_RECT2:
+			var rect: Variant = _field_value(TYPE_VECTOR4, raw, node)
+			return Rect2(rect.x, rect.y, rect.z, rect.w) if rect != null else null
 		TYPE_COLOR:
 			if not raw is Array or raw.size() != 4:
 				return null
@@ -3238,6 +3437,8 @@ func _scene_value(object: Object, property: String) -> Variant:
 		return painted[mesh]
 	if property == "enabled" and object is Camera2D and object.has_meta(&"__workbench_camera_enabled"):
 		return object.get_meta(&"__workbench_camera_enabled")
+	if property == "emitting" and object.has_meta(&"__workbench_emitting"):
+		return object.get_meta(&"__workbench_emitting")
 	return object.get(property)
 
 ## Inspector names reach into embedded resources: material_override›albedo_color.
@@ -3436,6 +3637,8 @@ func _inspector_value(value: Variant) -> Variant:
 			return [value.x, value.y, value.z]
 		TYPE_VECTOR4:
 			return [value.x, value.y, value.z, value.w]
+		TYPE_RECT2:
+			return [value.position.x, value.position.y, value.size.x, value.size.y]
 		TYPE_COLOR:
 			return [value.r, value.g, value.b, value.a]
 		TYPE_STRING_NAME, TYPE_NODE_PATH:
@@ -3736,7 +3939,11 @@ func _compute_property_edit(payload: Variant) -> void:
 		return
 	var applied: Variant = wanted
 	var default: Variant = null
-	if script_info.is_empty():
+	if name == "autoplay" and (object is AnimatedSprite2D or object is AnimatedSprite3D):
+		# Godot takes it as it is, and warns when it changes in a running scene.
+		applied = str(wanted)
+		default = ""
+	elif script_info.is_empty():
 		var live: Variant = object.get(name)
 		object.set(name, wanted)
 		applied = object.get(name)

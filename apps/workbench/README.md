@@ -51,12 +51,14 @@ Un **préréglage** réunit quatre choix indépendants. N’importe quelle dispo
 | --- | --- | --- |
 | **Disposition** | où sont les panneaux et comment on passe de l’un à l’autre | Godot, Workbench, Linear, Zones, Duo, Documents, Autour de l’objet |
 | **Style** | les formes : coins, espaces, hauteurs, boutons, onglets, champs | Workbench, Godot, Blender, Linear |
-| **Couleurs** | les couleurs, chacune en sombre et en clair | Workbench, Godot, Blender, Linear, Catppuccin |
+| **Couleurs** | les couleurs, chacune en sombre et en clair | Workbench, Godot, Blender, Linear, Catppuccin, ou les vôtres |
 | **Raccourcis** | les touches | Godot, Blender |
 
 Le **mode** est à part : **Sombre**, **Clair** ou **Comme macOS**. Changer de préréglage ne le change pas. On part en sombre.
 
 Le menu dessine chaque préréglage : ses panneaux, avec son style et ses couleurs, en sombre ou en clair. Les quatre choix sont repliés sous **Personnaliser**.
+
+**Personnaliser** règle aussi la **taille du texte** (petite, normale, grande, très grande) et la **densité** (compacte, normale, aérée). Avec **vos couleurs**, vous choisissez un accent et un fond, au sélecteur ou en tapant `#RRGGBB` ; les autres couleurs s’en déduisent et restent lisibles. Un préréglage enregistré garde le tout.
 
 Tout se choisit dans le menu des dispositions, dont le bouton est au bout de la barre de titre (**⌘,** dans l’interface Godot), ou dans le sous-menu **Apparence** du menu **Fenêtre** (**Éditeur** dans l’interface Godot). Quand les choix en cours ne sont pas déjà un préréglage, **Enregistrer comme préréglage…** les garde sous un nom ; la croix d’un préréglage personnel le supprime.
 
@@ -409,6 +411,32 @@ Pour poser un terrain, ouvrez la palette des cellules et choisissez **Terrains**
 
 Le `TileSet` se modifie dans la scène ou dans son propre fichier `.tres`, avec l’historique et l’enregistrement de la scène ouverte.
 
+## Régler des particules 2D
+
+Sélectionnez un `GPUParticles2D` ou un `CPUParticles2D` : ses particules bougent dans la vue. Le bouton des particules, dans l’en-tête de la vue, ouvre leurs outils.
+
+- **Pause** et **Relancer** (**⌃R**).
+- **Calculer la zone visible** suit les particules d’un `GPUParticles2D` pendant la durée indiquée, puis écrit `visibility_rect`. Godot ne dessine plus les particules quand cette zone sort de l’écran.
+- **Émettre depuis une image** : glissez une image depuis **Fichiers**, ou cliquez pour la choisir. Les particules partent de tous ses pixels opaques, ou seulement du **bord**. Elles peuvent aller **vers l’extérieur** du dessin, ou suivre les directions **d’une image** (rouge et vert). **Couleurs de l’image** leur donne la couleur de leur pixel.
+- **Convertir** change la classe du nœud, qui garde son nom, ses enfants, ses groupes et son masque.
+
+Un `GPUParticles2D` sans matériau ne bouge pas : un bouton lui en crée un.
+
+## Animer un sprite image par image
+
+Sélectionnez un `AnimatedSprite2D` ou un `AnimatedSprite3D`, puis cliquez sur **SpriteFrames** dans la barre du bas. S’il n’en a pas encore, **Créer un SpriteFrames** l’ajoute.
+
+- **Animations.** À gauche : ajouter, dupliquer, renommer, supprimer, jouer à l’ouverture de la scène, répéter ou faire l’aller-retour, et la vitesse. Un double-clic renomme, et les nœuds de la scène suivent.
+- **Images.** Glissez-les depuis **Fichiers**. Glissez-les ensuite entre elles pour changer leur ordre ; **⇧** et **⌘** en choisissent plusieurs. **Durée ×** allonge ou raccourcit celles qui sont choisies.
+- **Planche.** Avec **⌘**, ou par le bouton de la grille, une image s’ouvre dans une fenêtre qui devine ses cases. Glissez sur celles à prendre.
+- **Lecture.** **D** joue, **A** joue à l’envers, **⇧** repart du début ou de la fin, **S** arrête. L’animation se voit dans le panneau et dans la vue.
+
+**⌘C**, **⌘X**, **⌘V**, **⌘D** et **Suppr** agissent sur l’animation ou sur les images, selon le dernier clic.
+
+## Choisir la région d’une texture
+
+Dans l’inspecteur, le bouton à côté de **Region › Rect** ouvre l’image entière. Il existe pour un `Sprite2D`, un `Sprite3D`, un `NinePatchRect`, un `AtlasTexture` et un `StyleBoxTexture`. Tracez la région ou déplacez ses poignées : **⇧** garde ses proportions, **⌥** son centre. Elle s’aimante aux pixels, à une grille, ou aux **Dessins** : un clic prend alors le contour de l’un d’eux. Les marges d’un `NinePatchRect` ou d’un `StyleBoxTexture` se glissent au même endroit. **⌘Z** reste actif, et **Échap** ferme.
+
 ## Comparer avec Git
 
 **Fenêtre › Comparaison** montre ce qui a changé dans la scène ouverte depuis son dernier commit, modifications non enregistrées comprises.
@@ -446,14 +474,22 @@ Dans la palette, un clic choisit une tuile, et un glissement en choisit plusieur
 
 | Touche | Effet |
 | --- | --- |
+| **S** | Choisir des cellules d’un `TileMapLayer`, ou tourner le mesh d’une `GridMap` autour de Y |
 | **D** | Peindre, au clic ou en glissant |
+| **L** | Tracer une ligne de tuiles |
 | **R** | Remplir un rectangle |
 | **B** | Remplir les cellules voisines identiques, sans sortir de la zone déjà peinte |
-| **P** | Prendre la tuile ou le mesh d’une cellule |
+| **P** | Prendre la tuile ou le mesh d’une cellule, ou un motif de tuiles en glissant |
 | **E** | Gomme, avec chacun des outils |
 | **Z**, **X** | Tourner les tuiles à gauche, à droite |
 | **C**, **V** | Miroir horizontal, vertical |
-| **S** | Tourner le mesh autour de Y |
+| **Page ↑**, **Page ↓** | Passer à une autre couche avec le même pinceau |
+
+Avec **Peindre**, **⇧** trace une ligne, **⌘⇧** un rectangle et **⌘** prend les tuiles.
+
+Avec **Sélection**, un glissement choisit des cellules ; **⇧** en ajoute, **⌘** en retire. Glissez la sélection pour la déplacer. **⌘C**, **⌘X**, **⌘V** et **Suppr** agissent sur elle : après **⌘V**, un clic pose les cellules copiées, sur la même couche ou sur une autre. La sélection devient aussi le pinceau.
+
+Le dé pose **au hasard** une des tuiles choisies dans chaque cellule, selon la probabilité que lui donne le `TileSet`. **Vide** règle combien de cellules restent libres pour une cellule posée. **⇧** ou **⌘** et un clic ajoutent une tuile au choix. Avec **Remplir**, **Partout** change aussi les mêmes tuiles qui ne se touchent pas.
 
 Pour une `GridMap`, la barre d’outils tourne aussi le mesh autour de X ou de Z, et choisit l’étage. Une grille montre l’étage dans la vue.
 
@@ -701,6 +737,12 @@ Le mode `batch` cherche dans quatre scènes, essaie une valeur, l’écrit, l’
 Le mode `compare` crée un dépôt Git de deux commits et change deux scènes. Avec de vrais clics, il vérifie chaque différence dans la liste et ce que Godot dessine, modifie et annule, puis remonte à un commit qui utilisait une scène supprimée. Le projet et le dépôt ne doivent pas changer.
 
 Le mode `tileset` part d’un `TileMapLayer` vide. Avec de vrais clics, il crée un `TileSet`, y glisse une image depuis **Fichiers**, règle ses couches, peint un terrain sur ses tuiles, dessine et déforme une collision, modifie une tuile, sa version en miroir et une grande tuile. Il modifie ensuite un `TileSet` enregistré dans son propre fichier et pose son terrain sur une carte. Godot réenregistre enfin les deux scènes et le `TileSet` : les lignes doivent être les mêmes.
+
+Le mode `sprites` crée les animations d’un sprite à partir d’une planche et d’une image, les joue, les réordonne, les copie et les renomme, puis modifie un `SpriteFrames` enregistré dans son propre fichier. Le mode `region` trace, tape et annule la région d’un sprite, prend un dessin d’un clic, puis règle les marges d’un `NinePatchRect` et la région d’un `AtlasTexture`. Dans les deux, Godot réenregistre les fichiers : les lignes doivent être les mêmes.
+
+Le mode `particles` crée un matériau de particules, calcule leur zone visible pendant qu’elles bougent, les fait partir du bord d’une image, puis convertit chaque sorte dans l’autre. Il écrit aussi un masque dans le fichier d’un matériau. Godot réenregistre la scène et ce fichier : les lignes doivent être les mêmes.
+
+Le mode `cells-edit` trace des lignes, choisit, déplace, coupe et colle des cellules sur deux couches, pose des tuiles au hasard, remplit partout et prend un motif dans la vue. Godot réenregistre la scène : les lignes doivent être les mêmes.
 
 Le mode `cells` ouvre une scène avec un `TileMapLayer`, puis une autre avec une `GridMap` du Platformer. Avec de vrais clics, il peint, remplit, gomme, pose un motif, le tourne et prend une tuile dans la vue, puis pose des meshes sur deux étages. Godot rouvre les deux scènes, compte les cellules et les enregistre à nouveau : les fichiers doivent être les mêmes, ligne pour ligne.
 

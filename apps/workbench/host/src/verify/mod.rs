@@ -5,6 +5,9 @@ use crate::*;
 
 pub(crate) mod canvas;
 pub(crate) mod cells;
+pub(crate) mod cells_edit;
+pub(crate) mod particles;
+pub(crate) mod sprites;
 pub(crate) mod tile_set;
 pub(crate) mod compare;
 pub(crate) mod batch;
@@ -12,6 +15,7 @@ pub(crate) mod interface;
 pub(crate) mod grid;
 pub(crate) mod groups;
 pub(crate) mod handles;
+pub(crate) mod comfort;
 pub(crate) mod daylight;
 pub(crate) mod layers;
 pub(crate) mod magnet;
@@ -123,6 +127,14 @@ pub(crate) struct Modes {
     pub(crate) cells: bool,
     /// A TileSet, its terrains and collisions, then a terrain on the map.
     pub(crate) tile_set: bool,
+    /// The tools of 2D particles.
+    pub(crate) particles: bool,
+    /// Cells selected, moved and pasted.
+    pub(crate) cells_edit: bool,
+    /// The animations of a sprite, made from images.
+    pub(crate) sprites: bool,
+    /// The region of a texture, drawn on its image.
+    pub(crate) region: bool,
     /// The open scene next to its versions in Git.
     pub(crate) compare: bool,
     /// A value written in the nodes of several scenes.
@@ -136,6 +148,7 @@ pub(crate) struct Modes {
     pub(crate) layers: bool,
     pub(crate) groups: bool,
     pub(crate) handles: bool,
+    pub(crate) comfort: bool,
     pub(crate) daylight: bool,
     /// The grid and the origin axes of the 3D views.
     pub(crate) grid: bool,
@@ -227,6 +240,10 @@ impl Modes {
                 | "sliders"
                 | "cells"
                 | "tileset"
+                | "particles"
+                | "cells-edit"
+                | "sprites"
+                | "region"
                 | "compare"
                 | "batch"
                 | "interface"
@@ -236,6 +253,7 @@ impl Modes {
                 | "layers"
                 | "groups"
                 | "handles"
+                | "comfort"
                 | "daylight"
                 | "calls"
                 | "project"
@@ -304,6 +322,10 @@ impl Modes {
         modes.sliders = mode == "sliders";
         modes.cells = mode == "cells";
         modes.tile_set = mode == "tileset";
+        modes.particles = mode == "particles";
+        modes.cells_edit = mode == "cells-edit";
+        modes.sprites = mode == "sprites";
+        modes.region = mode == "region";
         modes.compare = mode == "compare";
         modes.batch = mode == "batch";
         modes.interface = mode == "interface";
@@ -313,6 +335,7 @@ impl Modes {
         modes.layers = mode == "layers";
         modes.groups = mode == "groups";
         modes.handles = mode == "handles";
+        modes.comfort = mode == "comfort";
         modes.daylight = mode == "daylight";
         modes.calls = mode == "calls";
         modes.project = mode == "project";
@@ -348,6 +371,10 @@ impl Modes {
             && !modes.sliders
             && !modes.cells
             && !modes.tile_set
+            && !modes.particles
+            && !modes.cells_edit
+            && !modes.sprites
+            && !modes.region
             && !modes.compare
             && !modes.batch
             && !modes.interface
@@ -357,6 +384,7 @@ impl Modes {
             && !modes.layers
             && !modes.groups
             && !modes.handles
+            && !modes.comfort
             && !modes.daylight
             && !modes.calls
             && !modes.project

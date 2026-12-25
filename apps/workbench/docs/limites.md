@@ -213,11 +213,31 @@ L’ordre suit ce que la limite coûte à la personne qui utilise l’éditeur. 
 - ~~Une scène d’interface se disposait dans un écran de 64 × 64 pixels, la taille de la fenêtre cachée de l’aperçu, au lieu de celle du jeu.~~ Levée. *(vue 2D)*
 - Les caméras 2D restent désactivées dans l’aperçu d’édition. Le cadrage automatique utilise le canvas principal.
 
+## SpriteFrames et régions
+
+- Le panneau **SpriteFrames** suit l’`AnimatedSprite2D` ou 3D sélectionné. Un `SpriteFrames` ne s’ouvre pas depuis **Fichiers**. *(SpriteFrames)*
+- Un `SpriteFrames` venu d’une scène instanciée ou d’un fichier binaire `.res` se lit seulement. *(SpriteFrames)*
+- Renommer une animation met à jour les nœuds de la scène ouverte, pas ceux des autres scènes, ni les scripts. *(SpriteFrames)*
+- Coller dans une autre scène ne garde que les fichiers et leurs parties. Une image qui n’existe que dans la première scène, ou un `AtlasTexture` avec une marge, n’est pas collé. *(SpriteFrames)*
+- **⌘O**, **⌘⇧O** et les touches du zoom des images de Godot ne sont pas repris : passez par les boutons. *(SpriteFrames)*
+- La fenêtre qui découpe réduit une image de plus de 4096 pixels : ses pixels ne se voient plus un par un, mais la région écrite reste juste. *(SpriteFrames)*
+- La région d’un sprite ne se redimensionne pas dans la vue 2D, et celle d’un `Sprite3D` se choisit seulement dans la fenêtre. *(SpriteFrames)*
+
+## Particules 2D
+
+- Les particules bougent dans la vue quand leur nœud, ou un de ses parents, est sélectionné. Dans Godot, elles bougent toujours. *(particules 2D)*
+- Chaque modification recharge la scène : les particules repartent de zéro. *(particules 2D)*
+- La vue ne dessine ni la forme d’émission, ni la zone visible. *(particules 2D)*
+- Un masque a 2048 × 2048 pixels au plus. La vue s’arrête pendant qu’il se lit. *(particules 2D)*
+- Le masque ne va que dans un `ParticleProcessMaterial` de la scène ou d’un fichier `.tres`, pas dans un shader de particules. *(particules 2D)*
+- Un nœud hérité, venu d’une instance ou qui porte un script ne se convertit pas. *(particules 2D)*
+- Les particules 3D n’ont pas ces outils et restent immobiles dans la vue. *(particules 2D)*
+
 ## TileMap et GridMap (L4)
 
 - L’ancienne classe `TileMap`, avec ses couches, ne se peint pas : seulement `TileMapLayer`, qui la remplace dans Godot. *(cellules)*
 - ~~Pas d’éditeur de `TileSet`. Si on en modifie un pendant que la palette est ouverte, il faut parfois la rouvrir.~~ Levée. Pas d’éditeur de `MeshLibrary` : elle doit déjà exister. *(cellules)*
-- ~~Pas de terrains (raccords automatiques).~~ Levée. Pas de motifs enregistrés, ni de pose au hasard. *(cellules)*
+- ~~Pas de terrains (raccords automatiques).~~ Levée. ~~Ni de pose au hasard.~~ Levée. Pas de motifs enregistrés dans le `TileSet`. *(cellules)*
 - Le panneau **TileSet** suit le `TileMapLayer` sélectionné. Un `TileSet` ne s’ouvre pas depuis **Fichiers**. *(tuiles)*
 - Un `TileSet` venu d’une scène instanciée ou d’un fichier binaire `.res` se lit seulement, comme une source enregistrée dans un autre fichier que lui. *(tuiles)*
 - Les ombres, la navigation, le matériau d’une tuile et les remplacements de tuiles (*tile proxies*) ne se modifient pas. Ceux du fichier restent. *(tuiles)*
@@ -227,7 +247,12 @@ L’ordre suit ce que la limite coûte à la personne qui utilise l’éditeur. 
 - Un terrain se pose sur 16 384 cellules au plus à la fois. *(tuiles)*
 - Chaque modification recopie la source : environ 0,7 s pour un atlas de 4 096 tuiles. *(tuiles)*
 - Les cellules isométriques et hexagonales, les scènes comme tuiles et le retrait d’une couche n’ont pas de test de bout en bout. *(tuiles)*
-- Pas d’outil ligne, ni de sélection, copie ou déplacement de cellules. *(cellules)*
+- ~~Pas d’outil ligne, ni de sélection, copie ou déplacement de cellules.~~ Levée pour un `TileMapLayer`, pas pour une `GridMap`. *(cellules, sélection de tuiles)*
+- Pendant qu’on peint des tuiles, **⌘C**, **⌘X** et **⌘V** agissent sur les cellules, pas sur les nœuds. Les cellules copiées passent d’une couche ou d’une scène à l’autre, mais se perdent quand l’aperçu redémarre. *(sélection de tuiles)*
+- Choisir des cellules n’est pas une étape de l’historique, comme c’en est une dans Godot. Annuler un déplacement ou une coupe rend tout de même leur sélection. *(sélection de tuiles)*
+- Un motif pris dans la vue a 1 024 cellules au plus. Une sélection plus grande se déplace et se copie, sans devenir le pinceau. *(sélection de tuiles)*
+- Sur une grille isométrique ou hexagonale, une ligne passe par les cellules qu’elle traverse : elle peut différer d’une cellule de celle de Godot. *(sélection de tuiles)*
+- Le passage d’une couche à l’autre ne met pas la couche choisie en valeur, et la liste des couches est l’arbre de scène. *(sélection de tuiles)*
 - Le clic droit déplace la vue, alors qu’il efface dans l’éditeur de tuiles de Godot. La gomme est sur **E**. *(cellules)*
 - Un rectangle ou un remplissage s’arrête à 65 536 cellules. *(cellules)*
 - Sur une grille isométrique ou hexagonale, un rectangle suit les coordonnées des cellules, pas l’écran. Ces formes n’ont pas de test de bout en bout. *(cellules)*
@@ -517,8 +542,10 @@ L’ordre suit ce que la limite coûte à la personne qui utilise l’éditeur. 
 - **Documents** a maintenant le style et les couleurs de Workbench. Une fenêtre déjà en **Documents** garde ceux de Linear jusqu’au prochain choix de préréglage. *(vignettes et Linear)*
 - La vue 3D, sa grille et ses poignées sont les mêmes dans tous les styles et tous les modes. *(apparence)*
 - Les couleurs Linear et Catppuccin s’inspirent des originaux ; certaines sont ajustées pour rester lisibles. *(apparence)*
-- On ne crée pas ses propres couleurs ou son propre style depuis l’application. *(apparence)*
-- Seule la police du style Linear et du style Godot est fournie (Inter). La taille du texte et la densité ne se règlent pas. *(panneaux et nouvelle scène)*
+- On ne crée pas son propre style depuis l’application. ~~Ni ses propres couleurs.~~ Levée : un accent et un fond, le reste se calcule. *(apparence, texte et couleurs)*
+- **Vos couleurs** sont un seul jeu, avec un fond sombre et un fond clair. Les couleurs du code suivent celles de Workbench. *(texte et couleurs)*
+- Seule la police du style Linear et du style Godot est fournie (Inter). *(panneaux et nouvelle scène)*
+- ~~La taille du texte et la densité ne se règlent pas.~~ Levée. Le texte du code garde sa taille, les barres de titre leur hauteur, et les panneaux leur largeur : en **Très grande**, des noms sont coupés dans un panneau étroit. *(texte et couleurs)*
 
 ## Panneaux et nouvelle scène
 

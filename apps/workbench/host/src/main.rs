@@ -13,6 +13,7 @@
 mod editing;
 mod messages;
 mod panels;
+mod particles;
 mod startup;
 mod verify;
 
@@ -43,6 +44,7 @@ mod audio;
 mod batch;
 mod cells;
 mod compare;
+mod sprites;
 mod tile_set;
 mod inspector;
 mod groups;
@@ -53,6 +55,7 @@ mod modal;
 mod numbers;
 mod optics;
 mod output;
+mod own_colors;
 mod project;
 mod projects;
 mod properties;
@@ -348,6 +351,7 @@ struct Workbench {
     /// The steps of the snapping show under the header of the 3D view.
     snapping_shown: bool,
     daylight_shown: bool,
+    own: own_colors::OwnPicker,
     /// Set while B is held over the 3D view.
     vertex_snap: Option<vertex_snap::VertexSnap>,
     canvas_pixels_verified: bool,
@@ -365,6 +369,8 @@ struct Workbench {
     goal: Option<steps::Goal>,
     cells: cells::Cells,
     tile_sets: tile_set::TileSets,
+    sprites: sprites::Sprites,
+    particles: particles::Particles,
     project: project::Project,
     imports: import::Imports,
     exports: export::Exports,
@@ -491,6 +497,10 @@ impl Workbench {
         self.update_gizmo();
         self.follow_cells();
         self.tile_sets.stale = true;
+        self.sprites.stale = true;
+        // A reload stops what Godot was looking at.
+        self.drop_particle_requests();
+        self.refresh_cutter();
         self.request_properties();
     }
 
@@ -565,6 +575,11 @@ fn main() {
             || options.modes.export
             || options.modes.interface
             || options.modes.presets
+            || options.modes.comfort
+            || options.modes.sprites
+            || options.modes.particles
+            || options.modes.cells_edit
+            || options.modes.region
             || options.modes.grid
             || options.modes.tabs
             || options.modes.level;

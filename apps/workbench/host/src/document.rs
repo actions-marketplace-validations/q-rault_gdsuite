@@ -17,7 +17,10 @@ mod instance;
 pub(crate) mod inherited;
 mod external;
 pub use external::ExternalFile;
+mod particles;
+mod sprite_frames;
 mod tile_set;
+pub(crate) use sprite_frames::{Clip as SpriteClip, Frame as SpriteFrame, Picture as SpritePicture, Texture as SpriteTexture};
 pub(crate) use tile_set::Step;
 mod delete;
 mod library;
@@ -63,6 +66,8 @@ pub enum SceneOperation {
     GroupChildren,
     Cells,
     TileSet,
+    SpriteFrames,
+    Particles,
     /// A value written in the nodes of several scenes.
     Batch,
     /// Unsaved work found after a crash.
@@ -199,7 +204,9 @@ impl SceneOperation {
             Self::Lock => "Verrou",
             Self::GroupChildren => "Regroupement",
             Self::Cells => "Cellules",
+            Self::Particles => "Particules",
             Self::TileSet => "TileSet",
+            Self::SpriteFrames => "SpriteFrames",
             Self::Batch => "Modification en lot",
             Self::Recovery => "Travail récupéré",
         }
@@ -1633,7 +1640,14 @@ fn plan_new_sub_resource(source: &str, path: &str, owner: &str, property: &str, 
         .ok_or("La section qui reçoit la ressource n’est pas dans la scène.")?;
     let newline = if source.contains("\r\n") { "\r\n" } else { "\n" };
     // Godot saves this line for every shader material, even at its default.
-    let body = if class == "ShaderMaterial" { format!("render_priority = 0{newline}") } else { String::new() };
+    let body = match class {
+        "ShaderMaterial" => format!("render_priority = 0{newline}"),
+        // A new material of 2D particles falls down, and stays flat.
+        "ParticleProcessMaterial" if owner_section(source, path, owner)?.field_str("type").as_deref() == Some("GPUParticles2D") => {
+            format!("particle_flag_disable_z = true{newline}gravity = Vector3(0, 98, 0){newline}")
+        }
+        _ => String::new(),
+    };
     let block = format!("[sub_resource type=\"{class}\" id=\"{id}\"]{newline}{body}{newline}");
     let mut text = source.to_owned();
     text.insert_str(span(user).start, &block);

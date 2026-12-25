@@ -86,10 +86,17 @@ pub(crate) enum Message {
     ExportEdit(export::ExportEdit),
     CellsPalette(payload::CellsPalette),
     CellsEnd(payload::CellsEnd),
+    CellsChosen(payload::CellsChosen),
+    ParticlesArea(crate::particles::Area),
+    ParticlesMask(crate::particles::Masked),
+    ParticlesConvert(crate::particles::Converted),
     TileSet(crate::tile_set::Shown),
     /// The TileSet is the one already shown.
     TileSetSame,
     TileSetEdit(payload::TileSetEdit),
+    SpriteFrames(crate::sprites::Shown),
+    PictureFiles(crate::sprites::PictureFiles),
+    Region(crate::sprites::cutter::Told),
     NodeClasses {
         classes: Vec<crate::create_dialog::NodeClass>,
     },
@@ -270,6 +277,10 @@ impl Workbench {
                     }
                     Message::CellsPalette(message) => self.on_cells_palette(message, cx),
                     Message::CellsEnd(message) => self.on_cells_end(message, cx),
+                    Message::CellsChosen(message) => self.on_cells_chosen(message),
+                    Message::ParticlesArea(message) => self.on_particles_area(message, cx),
+                    Message::ParticlesMask(message) => self.on_particles_mask(message, cx),
+                    Message::ParticlesConvert(message) => self.on_particles_converted(message, cx),
                     Message::NodeClasses { classes } => {
                         self.node_classes.took(classes);
                         cx.notify();
@@ -296,6 +307,9 @@ impl Workbench {
                     }
                     Message::TileSet(message) => self.on_tile_set(message, cx),
                     Message::TileSetEdit(message) => self.on_tile_set_edit(message, cx),
+                    Message::SpriteFrames(message) => self.on_sprite_frames(message, cx),
+                    Message::PictureFiles(message) => self.on_picture_files(message, cx),
+                    Message::Region(message) => self.on_region(message, cx),
                     Message::CanvasEnd(message) => self.on_canvas_end(message, cx),
                     Message::NodeProperty(message) => self.on_node_property(message, cx),
                     Message::NodeResourceNew(message) => self.on_node_resource_new(message, cx),

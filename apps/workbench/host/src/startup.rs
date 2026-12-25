@@ -321,6 +321,10 @@ impl Workbench {
                                     verify::audio::verify(&entity, window, cx);
                                     return;
                                 }
+                                TestInput::Comfort => {
+                                    verify::comfort::verify(&entity, window, cx);
+                                    return;
+                                }
                                 TestInput::Daylight => {
                                     verify::daylight::verify(&entity, window, cx);
                                     return;
@@ -351,6 +355,18 @@ impl Workbench {
                                 }
                                 TestInput::Compare => {
                                     verify::compare::verify(&entity, window, cx);
+                                    return;
+                                }
+                                TestInput::Sprites(region) => {
+                                    verify::sprites::verify(&entity, window, cx, region);
+                                    return;
+                                }
+                                TestInput::CellsEdit => {
+                                    verify::cells_edit::verify(&entity, window, cx);
+                                    return;
+                                }
+                                TestInput::Particles => {
+                                    verify::particles::verify(&entity, window, cx);
                                     return;
                                 }
                                 TestInput::TileSet => {
@@ -571,6 +587,10 @@ impl Workbench {
         );
         theme::set_style(std::env::var("WORKBENCH_STYLE").ok().and_then(|name| theme::StyleId::parse(&name)).unwrap_or(layout.style()));
         theme::set_mode(layout.mode());
+        theme::set_own(layout.own());
+        let (size, density) = layout.room();
+        theme::set_text_size(size);
+        theme::set_density(density);
         theme::set_system(window.appearance());
         script::component::paint(cx);
         cx.observe_window_appearance(window, |_, window, cx| {
@@ -640,6 +660,7 @@ impl Workbench {
             canvas_presets: false,
             snapping_shown: false,
             daylight_shown: false,
+            own: Default::default(),
             vertex_snap: None,
             canvas_pixels_verified: false,
             pixels: None,
@@ -652,6 +673,8 @@ impl Workbench {
             goal: None,
             cells: Default::default(),
             tile_sets: Default::default(),
+            sprites: Default::default(),
+            particles: Default::default(),
             project: Default::default(),
             imports: Default::default(),
             exports: Default::default(),

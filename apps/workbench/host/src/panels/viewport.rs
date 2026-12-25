@@ -30,7 +30,7 @@ impl Workbench {
         let editing = if let Some(path) = self.camera_view.clone() {
             div().flex_none().child(
                 theme::control("Quitter l’aperçu caméra", true)
-                    .text_size(px(11.))
+                    .text_size(theme::text(11.))
                     .id("leave-camera-view")
                     .tooltip(move |_, cx| {
                         theme::tooltip(cx, format!("Vue depuis {path} · Échap pour quitter"))
@@ -77,6 +77,7 @@ impl Workbench {
                         }))
                 }))
                 .children(self.cells_button(cx))
+                .children(self.particles_button(cx))
                 .children(self.point_tools(cx))
         };
         let navigation = if two_d {
@@ -178,6 +179,7 @@ impl Workbench {
             .child(self.pane_header(Panel::Viewport, "", Some([editing, navigation]), cx))
             .children(self.add_palette.then(|| self.add_palette(cx)))
             .children(self.painting().then(|| self.cells_panel(cx)))
+            .children(self.particles_panel(cx))
             .children(self.snapping_shown.then(|| if two_d { self.canvas_snapping_panel(cx) } else { self.snapping_panel(cx) }))
             .children((self.daylight_shown && !two_d).then(|| self.daylight_panel(cx)))
             .children((self.canvas_presets && layout).then(|| self.canvas_presets_panel(cx)))
@@ -215,7 +217,7 @@ impl Workbench {
                                         this.begin_pointer(
                                             event.position,
                                             scale,
-                                            event.modifiers.shift,
+                                            event.modifiers,
                                         );
                                         cx.notify();
                                     },
