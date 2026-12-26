@@ -131,7 +131,19 @@ if [ "$mode" = reopen ]; then
 else
   export WORKBENCH_IMPORT_BY_CONTENT=1
 fi
+# The end of a part of the mode, for the times that check.sh reports.
+mark() { [ -z "${WORKBENCH_TIMES:-}" ] || : > "$WORKBENCH_TIMES/$1"; }
 tmp=$(mktemp -d /private/tmp/swb-test.XXXXXX)
+# Godot imports the project the mode left, for its own checks. `started` is what the
+# mode began with: its import is kept between modes. See tools/check_import.py.
+# `scratch` for the modes that read what the import says of every file.
+import_project() {
+  if [ -n "${WORKBENCH_ISOLATED:-}" ] || [ "${2:-}" = scratch ]; then
+    perl -e 'alarm 120; exec @ARGV' "$godot" --headless --path "$tmp/project" --import > "$1" 2>&1
+  else
+    python3 "$tests/../tools/check_import.py" "$tmp/started" "$tmp/project" "${WORKBENCH_CACHE:-"$tests/../.build"}/imports-checks" "$godot" "$1"
+  fi
+}
 # An editor that fails leaves the game it launched: it runs on this folder only.
 trap 'pkill -9 -f -- "--path $tmp/project" || true; rm -rf "$tmp"' EXIT
 # The editor's own output; check.sh keeps it next to its summary.
@@ -1932,9 +1944,12 @@ offset_bottom = 23.0
 text = "Bonjour"
 TSCN_EXPORT
   # Godot opened the project before: what its version writes in the old files is not the export's.
-  "$GODOT_APP/Contents/MacOS/Godot" --headless --path "$tmp/project" --import > "$tmp/first.log" 2>&1 || { cat "$tmp/first.log"; exit 1; }
+  godot="$GODOT_APP/Contents/MacOS/Godot"
+  rsync -a "$tmp/project/" "$tmp/started/"
+  import_project "$tmp/first.log" || { cat "$tmp/first.log"; exit 1; }
   cp -R "$tmp/project" "$tmp/export-before"
 fi
+[ -d "$tmp/started" ] || rsync -a "$tmp/project/" "$tmp/started/"
 open="$tests/../open.sh"
 if [ "$mode" = late ]; then
   # The delay is only in this copy of what opens the editor, never in the editor.
@@ -1948,10 +1963,12 @@ if [ "$mode" = late ]; then
   cp -R "$tmp/project" "$tmp/late-before"
   open="$tmp/editor/open.sh"
 fi
+mark prepared
 "$open" $test_build "$tmp/project" "$scene" "$target" > "$log" 2>&1 || {
   cat "$log"
   exit 1
 }
+mark closed
 cat "$log"
 if [ "$mode" = import ]; then
   # Godot says it once for the broken picture.
@@ -1973,7 +1990,7 @@ PY_IMPORT
   rm "$tmp/project/import/casse.png"
   cp -R "$tmp/project" "$tmp/import-after"
   godot="${GODOT_APP:-"$HOME/Projects/godot-builds/4.8/Godot.app"}/Contents/MacOS/Godot"
-  perl -e 'alarm 120; exec @ARGV' "$godot" --headless --path "$tmp/project" --import > "$tmp/import.log" 2>&1 || { cat "$tmp/import.log"; exit 1; }
+  import_project "$tmp/import.log" scratch || { cat "$tmp/import.log"; exit 1; }
   perl -e 'alarm 60; exec @ARGV' "$godot" --headless --path "$tmp/project" --script "$tests/reopen_import.gd" > "$tmp/reimport.log" 2>&1 || { cat "$tmp/reimport.log"; exit 1; }
   grep '^IMPORT GODOT PASS' "$tmp/reimport.log" || { cat "$tmp/reimport.log"; exit 1; }
   if grep 'ERROR' "$tmp/import.log" "$tmp/reimport.log"; then exit 1; fi
@@ -2004,7 +2021,7 @@ PY_MODEL
   cp "$tests/../preview/import_model.gd" "$tmp/project/model/import_model.gd"
   perl -e 'alarm 60; exec @ARGV' "$godot" --headless --path "$tmp/project" --script "$tests/reopen_model.gd" -- write > "$tmp/names.log" 2>&1 || { cat "$tmp/names.log"; exit 1; }
   cp "$tmp/project/enemy/enemy.glb.import" "$tmp/model.import"
-  perl -e 'alarm 120; exec @ARGV' "$godot" --headless --path "$tmp/project" --import > "$tmp/import.log" 2>&1 || { cat "$tmp/import.log"; exit 1; }
+  import_project "$tmp/import.log" scratch || { cat "$tmp/import.log"; exit 1; }
   perl -e 'alarm 60; exec @ARGV' "$godot" --headless --path "$tmp/project" --script "$tests/reopen_model.gd" > "$tmp/model.log" 2>&1 || { cat "$tmp/model.log"; exit 1; }
   grep '^MODEL GODOT PASS' "$tmp/model.log" || { cat "$tmp/model.log"; exit 1; }
   if grep 'ERROR' "$tmp/import.log" "$tmp/model.log"; then exit 1; fi
@@ -2065,7 +2082,7 @@ if [ "$mode" = cells ]; then
   done
   godot="${GODOT_APP:-"$HOME/Projects/godot-builds/4.8/Godot.app"}/Contents/MacOS/Godot"
   mkdir -p "$tmp/cells"
-  perl -e 'alarm 120; exec @ARGV' "$godot" --headless --path "$tmp/project" --import > "$tmp/import.log" 2>&1 || { cat "$tmp/import.log"; exit 1; }
+  import_project "$tmp/import.log" || { cat "$tmp/import.log"; exit 1; }
   perl -e 'alarm 60; exec @ARGV' "$godot" --headless --path "$tmp/project" --script "$tests/reopen_cells.gd" -- "$tmp/cells" > "$tmp/cells.log" 2>&1 || { cat "$tmp/cells.log"; exit 1; }
   grep '^CELLS GODOT PASS' "$tmp/cells.log" || { cat "$tmp/cells.log"; exit 1; }
   python3 - "$tmp/project/cells" "$tmp/cells" <<'PY_CELLS'
@@ -2092,7 +2109,7 @@ if [ "$mode" = sprites ] || [ "$mode" = region ]; then
   done
   godot="${GODOT_APP:-"$HOME/Projects/godot-builds/4.8/Godot.app"}/Contents/MacOS/Godot"
   mkdir -p "$tmp/sprites"
-  perl -e 'alarm 120; exec @ARGV' "$godot" --headless --path "$tmp/project" --import > "$tmp/import.log" 2>&1 || { cat "$tmp/import.log"; exit 1; }
+  import_project "$tmp/import.log" || { cat "$tmp/import.log"; exit 1; }
   perl -e 'alarm 60; exec @ARGV' "$godot" --headless --path "$tmp/project" --script "$tests/reopen_sprites.gd" -- "$tmp/sprites" "$mode" > "$tmp/sprites.log" 2>&1 || { cat "$tmp/sprites.log" "$tmp"/project/sprites/*.tscn; exit 1; }
   grep '^SPRITES GODOT PASS' "$tmp/sprites.log" || { cat "$tmp/sprites.log"; exit 1; }
   python3 - "$mode" "$tmp/project/sprites" "$tmp/sprites" <<'PY_SPRITES'
@@ -2120,7 +2137,7 @@ if [ "$mode" = cells-edit ]; then
   done
   godot="${GODOT_APP:-"$HOME/Projects/godot-builds/4.8/Godot.app"}/Contents/MacOS/Godot"
   mkdir -p "$tmp/cells"
-  perl -e 'alarm 120; exec @ARGV' "$godot" --headless --path "$tmp/project" --import > "$tmp/import.log" 2>&1 || { cat "$tmp/import.log"; exit 1; }
+  import_project "$tmp/import.log" || { cat "$tmp/import.log"; exit 1; }
   perl -e 'alarm 60; exec @ARGV' "$godot" --headless --path "$tmp/project" --script "$tests/reopen_cells_edit.gd" -- "$tmp/cells" > "$tmp/cells.log" 2>&1 || { cat "$tmp/cells.log"; exit 1; }
   grep '^CELLS-EDIT GODOT PASS' "$tmp/cells.log" || { cat "$tmp/cells.log"; exit 1; }
   python3 - "$tmp/project/cells/layers.tscn" "$tmp/cells/layers.tscn" <<'PY_CELLS'
@@ -2143,7 +2160,7 @@ if [ "$mode" = particles ]; then
   done
   godot="${GODOT_APP:-"$HOME/Projects/godot-builds/4.8/Godot.app"}/Contents/MacOS/Godot"
   mkdir -p "$tmp/particles"
-  perl -e 'alarm 120; exec @ARGV' "$godot" --headless --path "$tmp/project" --import > "$tmp/import.log" 2>&1 || { cat "$tmp/import.log"; exit 1; }
+  import_project "$tmp/import.log" || { cat "$tmp/import.log"; exit 1; }
   perl -e 'alarm 60; exec @ARGV' "$godot" --headless --path "$tmp/project" --script "$tests/reopen_particles.gd" -- "$tmp/particles" > "$tmp/particles.log" 2>&1 || { cat "$tmp/particles.log"; exit 1; }
   grep '^PARTICLES GODOT PASS' "$tmp/particles.log" || { cat "$tmp/particles.log"; exit 1; }
   python3 - "$tmp/project/particles" "$tmp/particles" <<'PY_PARTICLES'
@@ -2167,7 +2184,7 @@ if [ "$mode" = tree ]; then
   done
   godot="${GODOT_APP:-"$HOME/Projects/godot-builds/4.8/Godot.app"}/Contents/MacOS/Godot"
   mkdir -p "$tmp/tree"
-  perl -e 'alarm 120; exec @ARGV' "$godot" --headless --path "$tmp/project" --import > "$tmp/import.log" 2>&1 || { cat "$tmp/import.log"; exit 1; }
+  import_project "$tmp/import.log" || { cat "$tmp/import.log"; exit 1; }
   perl -e 'alarm 60; exec @ARGV' "$godot" --headless --path "$tmp/project" --script "$tests/reopen_tree.gd" -- "$tmp/tree" > "$tmp/tree.log" 2>&1 || { cat "$tmp/tree.log" "$tmp/project/tree/street.tscn"; exit 1; }
   grep '^TREE GODOT PASS' "$tmp/tree.log" || { cat "$tmp/tree.log"; exit 1; }
   python3 - "$tmp/project/tree" "$tmp/tree" <<'PY_TREE'
@@ -2191,7 +2208,7 @@ if [ "$mode" = tileset ]; then
   done
   godot="${GODOT_APP:-"$HOME/Projects/godot-builds/4.8/Godot.app"}/Contents/MacOS/Godot"
   mkdir -p "$tmp/tileset"
-  perl -e 'alarm 120; exec @ARGV' "$godot" --headless --path "$tmp/project" --import > "$tmp/import.log" 2>&1 || { cat "$tmp/import.log"; exit 1; }
+  import_project "$tmp/import.log" || { cat "$tmp/import.log"; exit 1; }
   perl -e 'alarm 60; exec @ARGV' "$godot" --headless --path "$tmp/project" --script "$tests/reopen_tileset.gd" -- "$tmp/tileset" > "$tmp/tileset.log" 2>&1 || { cat "$tmp/tileset.log"; exit 1; }
   grep '^TILESET GODOT PASS' "$tmp/tileset.log" || { cat "$tmp/tileset.log"; exit 1; }
   python3 - "$tmp/project/tileset" "$tmp/tileset" <<'PY_TILESET'
@@ -2215,7 +2232,7 @@ if [ "$mode" = calls ]; then
   done
   godot="${GODOT_APP:-"$HOME/Projects/godot-builds/4.8/Godot.app"}/Contents/MacOS/Godot"
   mkdir -p "$tmp/calls"
-  perl -e 'alarm 120; exec @ARGV' "$godot" --headless --path "$tmp/project" --import > "$tmp/import.log" 2>&1 || { cat "$tmp/import.log"; exit 1; }
+  import_project "$tmp/import.log" || { cat "$tmp/import.log"; exit 1; }
   perl -e 'alarm 60; exec @ARGV' "$godot" --headless --path "$tmp/project" --script "$tests/reopen_calls.gd" -- "$tmp/calls" > "$tmp/calls.log" 2>&1 || { cat "$tmp/calls.log"; exit 1; }
   grep '^CALLS GODOT PASS' "$tmp/calls.log" || { cat "$tmp/calls.log"; exit 1; }
   python3 - "$tmp/project/calls" "$tmp/calls" <<'PY_CALLS'
@@ -2324,7 +2341,7 @@ if changed:
 print("SCRIPTS FILES PASS only the saved lines were added")
 PY_SCRIPTS
   godot="${GODOT_APP:-"$HOME/Projects/godot-builds/4.8/Godot.app"}/Contents/MacOS/Godot"
-  perl -e 'alarm 120; exec @ARGV' "$godot" --headless --path "$tmp/project" --import > "$tmp/import.log" 2>&1 || { cat "$tmp/import.log"; exit 1; }
+  import_project "$tmp/import.log" || { cat "$tmp/import.log"; exit 1; }
   perl -e 'alarm 60; exec @ARGV' "$godot" --headless --path "$tmp/project" --script "$tests/reopen_moved.gd" > "$tmp/moved.log" 2>&1 || { cat "$tmp/moved.log"; exit 1; }
   grep '^SCRIPTS GODOT PASS' "$tmp/moved.log" || { cat "$tmp/moved.log"; exit 1; }
   exit 0
@@ -2381,7 +2398,7 @@ assert new["stage/copie.tscn"].replace(uids[1], uids[0]) == old["stage/stage.tsc
 print("DAILY FILES PASS only the two scenes and the copy changed")
 PY_DAILY
   godot="${GODOT_APP:-"$HOME/Projects/godot-builds/4.8/Godot.app"}/Contents/MacOS/Godot"
-  perl -e 'alarm 120; exec @ARGV' "$godot" --headless --path "$tmp/project" --import > "$tmp/import.log" 2>&1 || { cat "$tmp/import.log"; exit 1; }
+  import_project "$tmp/import.log" scratch || { cat "$tmp/import.log"; exit 1; }
   perl -e 'alarm 60; exec @ARGV' "$godot" --headless --path "$tmp/project" --script "$tests/reopen_daily.gd" > "$tmp/daily.log" 2>&1 || { cat "$tmp/daily.log"; exit 1; }
   grep '^DAILY GODOT PASS' "$tmp/daily.log" || { cat "$tmp/daily.log"; exit 1; }
   if grep 'ERROR\|invalid UID' "$tmp/import.log" "$tmp/daily.log"; then exit 1; fi
@@ -2435,7 +2452,7 @@ for name in listed(before):
         sys.exit(f"{name} changed besides its links")
 PY_FILES
   godot="${GODOT_APP:-"$HOME/Projects/godot-builds/4.8/Godot.app"}/Contents/MacOS/Godot"
-  perl -e 'alarm 120; exec @ARGV' "$godot" --headless --path "$tmp/project" --import > "$tmp/import.log" 2>&1 || { cat "$tmp/import.log"; exit 1; }
+  import_project "$tmp/import.log" scratch || { cat "$tmp/import.log"; exit 1; }
   perl -e 'alarm 60; exec @ARGV' "$godot" --headless --path "$tmp/project" --script "$tests/reopen_files.gd" > "$tmp/files.log" 2>&1 || { cat "$tmp/files.log"; exit 1; }
   grep '^FILES GODOT PASS' "$tmp/files.log" || { cat "$tmp/files.log"; exit 1; }
   if grep 'ERROR\|invalid UID' "$tmp/import.log" "$tmp/files.log"; then exit 1; fi
@@ -2447,7 +2464,7 @@ if [ "$mode" = project ]; then
     grep -q "^PROJECT $step PASS" "$log" || { echo "missing PROJECT $step PASS"; exit 1; }
   done
   godot="${GODOT_APP:-"$HOME/Projects/godot-builds/4.8/Godot.app"}/Contents/MacOS/Godot"
-  perl -e 'alarm 120; exec @ARGV' "$godot" --headless --path "$tmp/project" --import > "$tmp/import.log" 2>&1 || { cat "$tmp/import.log"; exit 1; }
+  import_project "$tmp/import.log" || { cat "$tmp/import.log"; exit 1; }
   perl -e 'alarm 60; exec @ARGV' "$godot" --headless --path "$tmp/project" --script "$tests/reopen_project.gd" -- "$tmp/project-godot.godot" > "$tmp/project.log" 2>&1 || { cat "$tmp/project.log"; exit 1; }
   grep '^PROJECT GODOT PASS' "$tmp/project.log" || { cat "$tmp/project.log"; exit 1; }
   python3 - "$tmp/project-before.godot" "$tmp/project/project.godot" "$tmp/project-godot.godot" <<'PY_PROJECT'
@@ -2478,6 +2495,7 @@ if [ "$mode" = daylight ]; then
     grep -q "^DAYLIGHT $step PASS" "$log" || { echo "missing DAYLIGHT $step PASS"; exit 1; }
   done
   grep -q '^DAYLIGHT PASS$' "$log" || { echo "missing DAYLIGHT PASS"; exit 1; }
+  godot="${GODOT_APP:-"$HOME/Projects/godot-builds/4.8/Godot.app"}/Contents/MacOS/Godot"
   "$godot" --headless --path "$tmp/project" --log-file "$tmp/daylight.log" --script "$tests/reopen_daylight.gd" > "$tmp/daylight-output.log" 2>&1
   cat "$tmp/daylight-output.log"
   grep -q '^GODOT DAYLIGHT REOPEN PASS' "$tmp/daylight-output.log" || exit 1
@@ -2489,6 +2507,7 @@ if [ "$mode" = handles ]; then
     grep -q "^HANDLES $step PASS" "$log" || { echo "missing HANDLES $step PASS"; exit 1; }
   done
   grep -q '^HANDLES PASS$' "$log" || { echo "missing HANDLES PASS"; exit 1; }
+  godot="${GODOT_APP:-"$HOME/Projects/godot-builds/4.8/Godot.app"}/Contents/MacOS/Godot"
   "$godot" --headless --path "$tmp/project" --log-file "$tmp/handles.log" --script "$tests/reopen_handles.gd" > "$tmp/handles-output.log" 2>&1
   cat "$tmp/handles-output.log"
   grep -q '^GODOT HANDLES REOPEN PASS' "$tmp/handles-output.log" || exit 1
@@ -2557,7 +2576,7 @@ if [ "$mode" = resize ]; then
   done
   godot="${GODOT_APP:-"$HOME/Projects/godot-builds/4.8/Godot.app"}/Contents/MacOS/Godot"
   mkdir -p "$tmp/resize"
-  perl -e 'alarm 120; exec @ARGV' "$godot" --headless --path "$tmp/project" --import > "$tmp/import.log" 2>&1 || { cat "$tmp/import.log"; exit 1; }
+  import_project "$tmp/import.log" || { cat "$tmp/import.log"; exit 1; }
   perl -e 'alarm 60; exec @ARGV' "$godot" --headless --path "$tmp/project" --script "$tests/reopen_resize.gd" -- "$tmp/resize" > "$tmp/resize.log" 2>&1 || { cat "$tmp/resize.log"; exit 1; }
   grep '^RESIZE GODOT PASS' "$tmp/resize.log" || { cat "$tmp/resize.log"; exit 1; }
   python3 - "$tmp/project/resize/room.tscn" "$tmp/resize/room.tscn" <<'PY_RESIZE'
@@ -2690,7 +2709,7 @@ fi
 if [ "$mode" = signals ]; then
   grep -q '^SIGNALS PASS' "$log"
   godot="${GODOT_APP:-"$HOME/Projects/godot-builds/4.8/Godot.app"}/Contents/MacOS/Godot"
-  perl -e 'alarm 120; exec @ARGV' "$godot" --headless --path "$tmp/project" --import > "$tmp/import.log" 2>&1 || { cat "$tmp/import.log"; exit 1; }
+  import_project "$tmp/import.log" || { cat "$tmp/import.log"; exit 1; }
   perl -e 'alarm 60; exec @ARGV' "$godot" --headless --path "$tmp/project" -s "$tests/reopen_signals.gd" > "$tmp/check.log" 2>&1 || { cat "$tmp/check.log"; exit 1; }
   if grep -Eq 'SCRIPT ERROR|Parse Error|ERROR:' "$tmp/check.log" || ! grep -q '^SIGNALS GODOT PASS' "$tmp/check.log"; then
     cat "$tmp/check.log"
@@ -2740,7 +2759,7 @@ func _init() -> void:
 		root.free()
 	quit()
 GD_CHECK
-  perl -e 'alarm 120; exec @ARGV' "$godot" --headless --path "$tmp/project" --import > "$tmp/import.log" 2>&1 || true
+  import_project "$tmp/import.log" || true
   perl -e 'alarm 60; exec @ARGV' "$godot" --headless --path "$tmp/project" -s res://workbench_check_script.gd > "$tmp/check.log" 2>&1 || { cat "$tmp/check.log"; exit 1; }
   grep -Eq '^SCRIPT SCENE res://stage/extra_floor_1.gd$' "$tmp/check.log" || { cat "$tmp/check.log"; exit 1; }
   echo "SCRIPT GODOT PASS Godot parses both scripts and loads ExtraFloor1 with its script"
@@ -3261,7 +3280,7 @@ if [ "$mode" = box ]; then
   grep -Eq '^BOX GEOMETRY PASS$' "$tmp/box-geometry-output.log"
   exit 0
 fi
-"$godot" --headless --path "$tmp/project" --log-file "$tmp/import.log" --import > "$tmp/import-output.log" 2>&1
+import_project "$tmp/import-output.log" || { cat "$tmp/import-output.log"; exit 1; }
 if [ "$mode" = keys ]; then
   "$godot" --headless --path "$tmp/project" --log-file "$tmp/reopen.log" --script "$tests/reopen_keys.gd" -- "$tmp/expected.json" > "$tmp/reopen-output.log" 2>&1 || {
     cat "$tmp/reopen-output.log"
