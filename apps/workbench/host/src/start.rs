@@ -88,6 +88,7 @@ pub(crate) struct Start {
 pub fn run(target: Option<OsString>) {
     let verify = verifying();
     if verify {
+        shared::without_dock_icon();
         demo::start_without_view("start");
     }
     #[cfg(feature = "testing")]
@@ -97,7 +98,7 @@ pub fn run(target: Option<OsString>) {
             eprintln!("Error: without a window, only a test can list the projects.");
             std::process::exit(1);
         }
-        let host = crate::headless::Host::new(SIZE, prepare, |window, cx| Start::new(target, window, cx));
+        let host = crate::headless::Host::new(SIZE, None, prepare, |window, cx| Start::new(target, window, cx));
         println!("WORKBENCH WINDOW READY");
         host.run("START WINDOW closed");
     }

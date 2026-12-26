@@ -54,6 +54,8 @@ mod handles;
 mod headless;
 mod steps;
 mod launch;
+#[cfg(feature = "testing")]
+mod layout_check;
 mod modal;
 mod numbers;
 mod optics;
@@ -402,6 +404,10 @@ struct Workbench {
     point_mode: handles::PointMode,
     gesture_id: u64,
     nodes: Arc<Vec<SceneNode>>,
+    selecting: editing::selection::Selecting,
+    waiting: editing::waiting::Waiting,
+    /// The 3D or 2D view, as it was last drawn.
+    view_box: Option<gpui::Hitbox>,
     selection: String,
     selected_paths: Arc<Vec<String>>,
     pose: Option<Pose>,
@@ -456,21 +462,16 @@ impl Workbench {
         }
     }
 
-    fn select(&mut self, path: &str, toggle: bool) {
-        if self.busy() {
-            return;
-        }
-        self.number_input = None;
-        self.send(&format!(
-            "select {}",
-            serde_json::json!({"path": path, "toggle": toggle})
-        ));
-    }
-
     fn busy(&self) -> bool {
         matches!(self.revival.state, revival::State::Starting | revival::State::Loading)
             || self.revival.stopping()
-            || self.pending_pose
+            || self.waiting.behind()
+            || self.busy_with_godot()
+    }
+
+    /// Whether an answer of Godot will change the scene or the selection.
+    fn busy_with_godot(&self) -> bool {
+        self.pending_pose
             || self.pending_reload.is_some()
             || self.pending_placement.is_some()
             || self.pending_instance.is_some()
@@ -536,6 +537,8 @@ const PANE_HEADER: f32 = 44.;
 const ROW_HEIGHT: f32 = 28.;
 const TOOLBAR: f32 = 53.;
 const STATUS_BAR: f32 = 30.;
+/// The smallest window.
+pub(crate) const SMALLEST: (f32, f32) = (820., 480.);
 
 static TESTING: AtomicBool = AtomicBool::new(false);
 
@@ -572,7 +575,7 @@ fn run_windowless(options: Options) {
         std::process::exit(1);
     };
     let session = options.modes.session;
-    let host = headless::Host::new(window_size(&options), prepare, |window, cx| {
+    let host = headless::Host::new(window_size(&options), session.then(layout_check::Ink::default), prepare, |window, cx| {
         Workbench::open(options, window, cx).unwrap_or_else(|error| panic!("{error}"))
     });
     if session { session::run(host, &node) } else { host.run("QUIT PASS last window closed") }
@@ -626,6 +629,11 @@ fn main() {
         Some("--scene") => return start::print_scene(args.nth(1)),
         #[cfg(feature = "testing")]
         Some("--do") => return session::ask(std::env::args().skip(2)),
+        #[cfg(feature = "testing")]
+        Some("--planted") => {
+            shared::without_dock_icon();
+            return layout_check::planted::run();
+        }
         _ => {}
     }
     let mut next = || args.next().expect("launch with open.sh");
@@ -649,6 +657,9 @@ fn main() {
     }
     let verify = options.verify.is_some();
     TESTING.store(verify, Ordering::Relaxed);
+    if verify {
+        shared::without_dock_icon();
+    }
     #[cfg(feature = "testing")]
     if windowless() {
         return run_windowless(options);
@@ -666,7 +677,7 @@ fn main() {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(820.), px(480.))),
+                window_min_size: Some(size(px(SMALLEST.0), px(SMALLEST.1))),
                 // Tests open behind the active app, so the user keeps their keyboard.
                 focus: !verify,
                 // Both interfaces draw their own title bar, as Godot does on macOS.

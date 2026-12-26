@@ -20,7 +20,8 @@ Chaque commande n’affiche qu’un résumé. Les journaux complets restent dans
   ou quand un changement touche la fenêtre elle-même.
 - L’utilisateur écrit pendant que les tests tournent. Aucun processus de test ne doit prendre le
   focus ni une icône du Dock, ni faire de bruit : lancez Godot avec `shared::in_background` et
-  `shared::SILENT`, ou avec `--headless`. Un jeu lancé doit s’arrêter avec son test.
+  `shared::SILENT`, ou avec `--headless`. Un mode échoue si un Godot lancé
+  avec `in_background` signale « Godot took a Dock icon » : le message en donne la cause. Un jeu lancé doit s’arrêter avec son test.
 - La première compilation d’un nouveau worktree clone celle d’un autre (`tools/seed_build.py`).
   Elle prend environ une minute, au lieu de six et demie.
 - Les tests et les sessions retrouvent leurs imports par le contenu des fichiers, dans `.build/imports-tests` :
@@ -74,6 +75,30 @@ de toute façon avec la session, ou après deux minutes. N’ouvrez qu’une ses
 autre worktree teste.
 
 Pour qu’un contrôle soit cliquable par `press`, donnez-lui un nom avec `point_of` ou `hit_box`.
+
+## Vérifier la mise en page
+
+`./check.sh layout` ouvre une session sans fenêtre et visite les panneaux, les menus, les listes
+et les dialogues à trois tailles de fenêtre. Il échoue si un contrôle ou un texte est coupé, couvert,
+hors de l’écran ou hors d’atteinte. Lancez-le quand un changement touche l’interface.
+
+- Il commence par des petites interfaces au défaut connu (`host/src/layout_check/planted.rs`) : il
+  prouve ainsi qu’il voit encore chaque sorte de problème.
+- Les problèmes connus sont dans `tests/layout-known.json`, chacun avec sa raison. Un nouveau problème
+  fait échouer le contrôle, et une entrée qui ne se produit plus aussi : la liste ne fait que raccourcir.
+  Corrigez d’abord. `.build/check/layout-found.json` est la liste telle qu’elle serait maintenant.
+- `tests/layout-screens.json` donne les écrans visités et leurs contrôles nommés. Le contrôle échoue,
+  avec le nom, si l’un d’eux disparaît ; un contrôle nouveau est seulement compté. Après un changement
+  voulu, copiez `.build/check/layout-screens.json`.
+- À 1240×760, chaque menu ou dialogue s’ouvre comme à la main : par un clic sur son bouton, ou par sa
+  commande s’il n’en a pas. Les noms donnés dans `shows` doivent alors apparaître.
+- Un contrôle sous un autre est signalé, même si l’autre est nommé ou dessiné dans le premier. Une
+  partie qui prend ses propres clics s’excuse dans `own_part`.
+- Il ne voit que ce qui porte un nom, donné avec `point_of` ou `hit_box`, et les textes. Un dialogue, un
+  menu ou une liste qui s’ouvre se nomme `floating:NOM`. Ajoutez son ouverture à `surfaces`, dans
+  `host/src/layout_check/visit.rs`.
+- `python3 tools/unnamed_controls.py list` donne les contrôles cliquables sans nom.
+- Un texte du projet, comme un nom de fichier, peut être raccourci : `own_text` les reconnaît.
 
 ## Documenter
 

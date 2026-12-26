@@ -45,6 +45,7 @@ L’ordre suit ce que la limite coûte à la personne qui utilise l’éditeur. 
 
 ## Scène et nœuds
 
+- **Défaut connu :** une action lancée avant que Godot ait confirmé une sélection porte sur le nœud choisi avant. Sur un ordinateur chargé, un clic puis ⌘D très rapides peuvent dupliquer, ou supprimer, le mauvais nœud. La [PR 255](https://github.com/q-rault/gdsuite/pull/255) le corrige et le vérifie avec son mode `late`. En attendant, `external` attend la confirmation avant d’agir. *(sélection)*
 - Les nœuds à l’intérieur d’une instance restent en lecture seule tant que ses enfants ne sont pas modifiables. Ceux d’une instance plus profonde le restent toujours.
 - La racine, les nœuds hérités restent en lecture seule pour renommer, déplacer dans l’arbre ou supprimer. Un nœud à nom unique peut être renommé, mais ni déplacé ni supprimé.
 - ~~Déplacer ou renommer un nœud ne met pas à jour les références dans les fichiers externes.~~ Levée pour les scripts et les autres scènes, pas pour les ressources `.tres`.
@@ -54,6 +55,11 @@ L’ordre suit ce que la limite coûte à la personne qui utilise l’éditeur. 
 - L’ordre des nœuds ne se change que dans le même parent, au clavier ou par le menu, pas à la souris. *(gestes de tous les jours)*
 - Couper, copier et coller sont dans le menu **Nœud** de l’arbre, pas au clic droit : ce menu ne tiendrait plus dans un petit panneau. *(gestes de tous les jours)*
 - Les bases cisaillées ou singulières sont en lecture seule pour la rotation et l’échelle.
+- Après un clic dans la vue ou pendant un rechargement, les raccourcis et les clics qui dépendent de la sélection attendent la réponse de Godot, ainsi que tout ce qui les suit, deux secondes au plus. Passé ce délai, ils sont annulés et la barre d’état le dit. Échap les annule aussi. *(sélection et réponses tardives)*
+- Un clic dans un panneau qui attendait est annulé, avec ceux qui le suivent, si la sélection a changé entre-temps : le champ visé n’est plus celui du même nœud. *(sélection et réponses tardives)*
+- Juste après un clic dans l’arbre, la position, la rotation, l’échelle et les autres propriétés n’apparaissent qu’avec la réponse de Godot. *(sélection et réponses tardives)*
+- Un clic dans l’arbre pendant un renommage ou un changement de parent vise l’ancien chemin du nœud. S’il a changé, l’action est annulée et la barre d’état le dit. *(sélection et réponses tardives)*
+- Si la réponse à une sélection se perd, l’aperçu reprend la scène et la sélection affichées, en deux à six secondes. Une réponse perdue à une modification bloque toujours l’édition jusqu’au redémarrage de l’aperçu. *(sélection et réponses tardives)*
 
 - **Changer le type**, **Définir comme racine** et **Enregistrer la branche** refusent un nœud hérité, une scène instanciée ou son contenu. *(transformer l’arbre)*
 - Changer le type garde un script seulement s’il étend une classe du nouveau type. Sinon Workbench refuse, alors que Godot change le type et perd le script. *(transformer l’arbre)*
@@ -446,6 +452,22 @@ L’ordre suit ce que la limite coûte à la personne qui utilise l’éditeur. 
 - Une fenêtre de test cachée se dessine toutes les 50 ms, qu’elle ait changé ou non : gpui ne dit pas si elle doit être redessinée. *(check.sh)*
 - Le mode `profiles` a besoin de la version démo : `check.sh` la compile en plus quand ce mode est demandé. *(check.sh)*
 - Au-delà de quatre tests à la fois, le gain est nul sur un Mac à 8 cœurs. *(check.sh)*
+
+### Contrôle de mise en page (`check.sh layout`)
+
+- Il ne voit que les contrôles qui ont un nom de test. Environ 109 des 333 endroits cliquables du code n’en ont pas : `python3 tools/unnamed_controls.py list` les donne. Leur texte est quand même contrôlé. *(contrôle de mise en page)*
+- Un contrôle caché par un élément sans nom est trouvé, mais le rapport ne peut pas dire lequel. *(contrôle de mise en page)*
+- Il ne visite pas la fenêtre des projets, les menus et les choix de fichier de macOS, les infobulles, la complétion du code, les questions posées avant de fermer, la découpe de SpriteFrames, les outils des scènes 2D, ni les menus des bus audio et des recherches de **Nœuds du projet**. *(contrôle de mise en page)*
+- Les menus et les dialogues ne s’ouvrent que dans les interfaces Godot et Workbench. Les cinq autres n’ont que leurs panneaux visités. *(contrôle de mise en page)*
+- Aux tailles 820×480 et 1728×1080, les menus d’en-tête et de panneau s’ouvrent sans clic, pour aller vite. **Fichiers modifiés ailleurs** et **L’aperçu ne répond plus** s’ouvrent toujours sans geste : seul un autre programme, ou un Godot bloqué, les fait apparaître. *(contrôle de mise en page)*
+- Le sous-menu **Changer la casse** demande un texte sélectionné : il n’est pas visité. *(contrôle de mise en page)*
+- Un contrôle sans nom qui disparaît n’est pas signalé. *(contrôle de mise en page)*
+- Une seule scène 3D, une taille de texte et un thème : une autre scène ou un texte plus grand peuvent couper d’autres contrôles. *(contrôle de mise en page)*
+- Un texte coupé en haut ou en bas n’est pas signalé : c’est aussi l’aspect d’une ligne au bord d’une liste qui défile. *(contrôle de mise en page)*
+- Les noms, les valeurs, les chemins et le code du projet peuvent être raccourcis : c’est écrit dans `own_text` (`layout_check/visit.rs`). Un nombre, ou un texte dont il ne reste aucune lettre, est signalé. *(contrôle de mise en page)*
+- La vue 3D est une vue de macOS, posée sur la fenêtre. Sans fenêtre, le contrôle compare seulement les rectangles : ce qui est sur la vue 3D pendant qu’elle est affichée est dit caché. *(contrôle de mise en page)*
+- Les couleurs et les contrastes ne sont pas contrôlés. *(contrôle de mise en page)*
+- GitHub ne le lance pas : il faudrait compiler une deuxième fois Workbench, avec `testing`, puis y installer Godot et le projet Platformer. *(contrôle de mise en page)*
 
 ## Code du host (découpage)
 
