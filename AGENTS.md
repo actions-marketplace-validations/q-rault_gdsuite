@@ -43,3 +43,34 @@ needs one there.
 Local path dependencies let all packages use the current checkout. Keep
 the root lockfile in sync with dependency changes. Follow RELEASING.md for
 version changes and publishing.
+
+## Commit, push and open the pull request
+
+When a change is finished and its checks pass, commit it, push its branch and
+open the pull request without asking first. The same goes for later commits on
+that branch. Ask before you merge, push to main, force-push, release, publish,
+or upload to a release page. Start unrelated work on a new branch, and suggest
+a new thread for each feature: long threads get slower and use more quota.
+
+GitHub often has no macOS runner. The job is then cancelled after 15 minutes
+with no step run: that is not a failure of the code. `rerun-no-runner` reruns
+it on pull requests, up to the third attempt. Go on with other work meanwhile.
+
+## Avoid lost time
+
+- Give a time limit to every command that opens Godot or runs `gdtest`, and send
+  its output to a file. `gdtest --timeout` limits one test, not the whole run.
+- When a command moves to the background, check that its output still grows. Before
+  you finish, stop the background runs you started and no longer need.
+- Change files with the edit tool. Scripts passed inline to the shell often fail on
+  quotes, `\n` or text that doesn't match. Put a longer script in a scratch file.
+- Don't hold a turn open for CI. In T3 Code, call `watch_pull_request` and end the
+  turn. Elsewhere, wait in the background and go on with other work.
+- Try a local `gdsuite` build on a copy of a project: it can update the addon
+  in the project it runs in.
+
+## Keep the repository impersonal
+
+It is public. What describes one person or one computer never goes in it: paths,
+hardware, installed tools, accounts, preferred models. Put it in the instructions
+your agent reads on that computer, `~/.claude/CLAUDE.md` or `~/.codex/AGENTS.md`.
