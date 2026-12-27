@@ -889,11 +889,12 @@ impl Workbench {
                     .cursor_pointer()
                     .children(source.picture.clone().map(|picture| gpui::img(picture).w(width).h(height)))
                     .child(drawing)
+                    .children(self.point_of("cells:atlas".into(), cx))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, event: &MouseDownEvent, window, cx| {
                             window.focus(&this.focus, cx);
-                            if let Some(tile) = this.cells.tile_at(event.position).filter(|_| event.modifiers.shift || event.modifiers.platform) {
+                            if let Some(tile) = this.cells.tile_at(event.position).filter(|_| event.modifiers.shift || crate::keys::command(event.modifiers)) {
                                 // Another tile for the pattern, or for chance to draw.
                                 this.cells.add(tile);
                                 this.start_painting();
@@ -935,7 +936,7 @@ impl Workbench {
         div().id("cells-scenes").max_h(px(PALETTE_HEIGHT)).overflow_y_scroll().flex().flex_wrap().gap_1().children(source.scenes.iter().map(
             |scene| {
                 let tile = Tile::new(id, [0, 0], scene.id);
-                theme::control(scene.name.clone(), self.cells.tiles.contains(&tile)).h(theme::tall(24.)).text_size(theme::text(11.)).on_mouse_down(
+                theme::control(scene.name.clone(), self.cells.tiles.contains(&tile)).h(theme::tall(24.)).text_size(theme::text(11.)).relative().children(self.point_of(format!("cells:scene:{}", scene.id), cx)).on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, _, cx| {
                         this.cells.tiles = vec![tile];

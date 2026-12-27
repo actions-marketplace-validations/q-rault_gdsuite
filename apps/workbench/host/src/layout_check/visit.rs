@@ -20,6 +20,19 @@ const USUAL: (f32, f32) = (1240., 760.);
 /// presets: only their panels differ.
 const INTERFACES: [ProfileId; 2] = [ProfileId::Godot, ProfileId::Workbench];
 
+/// The panels whose header has a detail, or a menu beside it.
+const DETAILED: [Panel; 9] = [Panel::Scene, Panel::Inspector, Panel::Nodes, Panel::Compare, Panel::Groups, Panel::Animation, Panel::Script, Panel::Shader, Panel::Search];
+/// It starts with a number, which is never cut.
+const DETAIL: &str = "1234 résultats dans 56 fichiers, en lecture seule";
+/// From the narrowest panel that a drag leaves open.
+const NARROW: [f32; 5] = [crate::layout::CLOSES, 90., 110., 130., 180.];
+/// All the properties of a node show.
+const TALL: f32 = 2400.;
+/// All of a header shows.
+const WIDE: f32 = 600.;
+/// More than `1234…` needs.
+const LEGIBLE: Pixels = px(45.);
+
 const NODE: &str = "ExtraFloor1";
 const OTHER_NODE: &str = "ExtraFloor2";
 /// Its size and its offset are three numbers in a row.
@@ -50,19 +63,27 @@ impl Named for Workbench {
     /// Names, values, code and paths of the project that is open. Numbers
     /// are short: they must show.
     ///
+    /// The detail of a panel's header may be a sentence, and `detail:` is only
+    /// drawn with a tooltip that gives it whole. Some of it must show.
+    ///
     /// Two texts of the editor are cut in Godot's too, and whole in a tooltip:
     /// the name of a property, which has half of the Inspector's width, and the
-    /// hint of an empty field. `name:` is only drawn with that tooltip.
+    /// hint of an empty field. `name:` is only drawn with that tooltip, and
+    /// `hint:` only while the field is empty.
     fn own_text(&self, place: &str, text: &str) -> bool {
-        const PLACES: [&str; 12] = [
+        const PLACES: [&str; 16] = [
             "row:",
             "file:",
             "document:",
             "method:",
             "script:file:",
             "shader:file:",
+            "script:code",
+            "shader:code",
             "prop:",
             "name:",
+            "hint:",
+            "detail:",
             "godot:title",
             "the panel Output",
             "the panel Script",
@@ -70,7 +91,7 @@ impl Named for Workbench {
         ];
         let path = text.starts_with("res://") || (!text.contains(' ') && [".tscn", ".tres", ".gd"].iter().any(|end| text.ends_with(end)));
         let number = place.starts_with("prop:") && text.starts_with(|c: char| c.is_ascii_digit() || c == '-');
-        let hint = place.strip_prefix("filter:").is_some_and(|hint| hint.starts_with(text.trim_end_matches('…'))) || (place == "debug:expression" && self.expression_hint(text));
+        let hint = place == "debug:expression" && self.expression_hint(text);
         path || hint || (PLACES.iter().any(|kind| place.starts_with(kind)) && !number)
     }
 }
@@ -294,10 +315,15 @@ impl Host<Workbench> {
         self.prepare_visit()?;
         for profile in ProfileId::ALL {
             self.command(Command::Profile(profile));
+            self.resize(USUAL);
+            self.visit_headers(profile, &mut report)?;
             for room in SIZES {
                 self.resize(room);
                 self.choose(1)?;
                 self.visit_panels(profile, room, &mut report)?;
+                if room == crate::SMALLEST {
+                    self.visit_squeezed(profile, room, &mut report)?;
+                }
                 if INTERFACES.contains(&profile) {
                     self.visit_surfaces(profile, room, &mut report)?;
                 }
@@ -394,6 +420,58 @@ impl Host<Workbench> {
         self.choose(1)
     }
 
+    /// One more panel along the right edge of the smallest window leaves the
+    /// others hardly any width.
+    fn visit_squeezed(&mut self, profile: ProfileId, room: (f32, f32), report: &mut Report) -> Result<(), String> {
+        for node in [NODE, NUMBERS] {
+            self.select(&[node])?;
+            self.show(Panel::Inspector)?;
+            self.with(|this, _, cx| {
+                this.reveal_panel(Panel::Search, cx);
+                this.layout.move_to_edge(Panel::Search, crate::layout::Axis::Horizontal, false);
+            });
+            self.draw();
+            self.wait()?;
+            let screen = format!("panel Inspector, {node}, beside Search");
+            self.visit_panel(profile, room, Panel::Inspector, &screen, report);
+            // The end of the Inspector too: nothing is read, nor found covered, under the edge of a panel that scrolls.
+            let tall = (room.0, TALL);
+            self.resize(tall);
+            let look = self.look();
+            let problems = self.problems(&look, None);
+            report.seen(profile, tall, &screen, &look, problems);
+            self.resize(room);
+        }
+        self.command(Command::ResetLayout);
+        self.choose(1)
+    }
+
+    /// Only the headers: a panel as narrow as this has no room for the rest of it.
+    fn visit_headers(&mut self, profile: ProfileId, report: &mut Report) -> Result<(), String> {
+        for panel in DETAILED {
+            // Godot's code editors have a bar of their own instead of this header.
+            if profile == ProfileId::Godot && matches!(panel, Panel::Script | Panel::Shader) {
+                continue;
+            }
+            self.show(panel)?;
+            self.with(|this, _, _| this.test.detail = Some(DETAIL.into()));
+            let mut at = |width| {
+                self.with(|this, _, _| this.dock_right(panel, width));
+                self.look()
+            };
+            // Each button that a wide header has stays in a narrow one.
+            let buttons: Vec<String> = header_buttons(&at(WIDE), panel).map(|(name, _)| name.clone()).collect();
+            for width in NARROW {
+                let problems = header_problems(&at(width), panel, width, &buttons);
+                report.headers += 1;
+                report.add(&format!("{profile:?} {width} px"), &format!("the header of {panel:?}"), problems);
+            }
+            self.with(|this, _, _| this.test.detail = None);
+        }
+        self.command(Command::ResetLayout);
+        Ok(())
+    }
+
     fn visit_panel(&mut self, profile: ProfileId, room: (f32, f32), panel: Panel, screen: &str, report: &mut Report) {
         let look = self.look();
         let part = format!("the panel {panel:?}");
@@ -446,6 +524,63 @@ impl Host<Workbench> {
         }
         Ok(())
     }
+}
+
+/// The buttons and the handle in the header of this panel.
+fn header_buttons(look: &Look, panel: Panel) -> impl Iterator<Item = (&String, &Hitbox)> {
+    let menu = format!("header:{panel:?}:");
+    let names = ["grip", "area", "expand"].map(|kind| format!("{kind}:{panel:?}"));
+    look.controls.iter().filter(move |(name, _)| names.contains(name) || name.starts_with(&menu))
+}
+
+/// The buttons and the handle are all there, whole and apart, and the detail takes what they leave.
+fn header_problems(look: &Look, panel: Panel, width: f32, expected: &[String]) -> Vec<Problem> {
+    let problem = |control: &str, kind: Kind, detail: String, bounds: Bounds<Pixels>| Problem { control: control.into(), kind, serious: true, detail, bounds };
+    let Some(area) = look.place(&format!("the panel {panel:?}")) else {
+        return vec![not_opened(&format!("the narrow panel {panel:?}"), "it is not shown".into())];
+    };
+    let mut problems = Vec::new();
+    if (f32::from(area.size.width) - width).abs() > 2. {
+        problems.push(not_opened(&format!("the narrow panel {panel:?}"), format!("it is {:?} wide", area.size.width)));
+    }
+    let buttons: Vec<_> = header_buttons(look, panel).collect();
+    let missing = expected.iter().filter(|name| !look.controls.contains_key(*name));
+    problems.extend(missing.map(|name| not_opened(name, "it is not drawn in the narrow header".into())));
+    for (index, (name, hitbox)) in buttons.iter().enumerate() {
+        let seen = hitbox.bounds.intersect(&hitbox.content_mask.bounds).intersect(&area);
+        if f32::from(hitbox.bounds.size.width - seen.size.width) > 0.6 || f32::from(hitbox.bounds.size.height - seen.size.height) > 0.6 {
+            problems.push(problem(name, Kind::Cut, format!("{:?} of {:?} shows", seen.size, hitbox.bounds.size), hitbox.bounds));
+        }
+        for (other, beside) in &buttons[index + 1..] {
+            let both = hitbox.bounds.intersect(&beside.bounds).size;
+            if both.width > px(0.6) && both.height > px(0.6) {
+                problems.push(problem(name, Kind::Covered, format!("{other} is over {:?} of it", both), hitbox.bounds));
+            }
+        }
+    }
+    let godot = crate::theme::godot();
+    let name = format!("expand:{panel:?}");
+    let expand = look.controls.get(&name);
+    if expand.is_none() && !godot && !expected.contains(&name) {
+        problems.push(not_opened(&name, "it is not drawn".into()));
+    }
+    // The letters that are painted, not the box that they have.
+    let name = format!("detail:{panel:?}");
+    if let Some(detail) = look.controls.get(&name) {
+        let text = detail.bounds.intersect(&detail.content_mask.bounds);
+        let under = buttons.iter().map(|(button, hitbox)| (button, text.intersect(&hitbox.bounds).size)).filter(|(_, both)| both.width > px(0.6) && both.height > px(0.6));
+        problems.extend(under.map(|(button, both)| problem(button, Kind::Covered, format!("{name} runs over {both:?} of it"), detail.bounds)));
+    }
+    let painted = look.controls.get(&name).is_some_and(|hitbox| look.words.iter().any(|words| hitbox.bounds.contains(&words.bounds.center()) && words.seen.starts_with("1234")));
+    // In the lines of the Godot interface it always has room.
+    let free = expand.map_or(area.size.width, |expand| {
+        let before = buttons.iter().filter(|(_, hitbox)| hitbox.bounds.right() <= expand.bounds.left() + px(0.6) && hitbox.bounds.center().y > expand.bounds.top() && hitbox.bounds.center().y < expand.bounds.bottom());
+        expand.bounds.left() - before.map(|(_, hitbox)| hitbox.bounds.right()).fold(area.left(), Pixels::max)
+    });
+    if !painted && free > LEGIBLE {
+        problems.push(problem(&name, Kind::Hidden, format!("its text is not painted, with {free:?} free"), area));
+    }
+    problems
 }
 
 fn size_name(room: (f32, f32)) -> String {

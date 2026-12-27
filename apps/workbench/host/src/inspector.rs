@@ -1,7 +1,13 @@
 use crate::optics::{Optics, Property, PropertyValue, color_swatch};
+use crate::fit::Fit;
 use crate::transform::{Axes, Component};
 use crate::{PendingEdit, SceneNode, Workbench, layout::Panel, panels::node_color, theme};
 use gpui::{App, ClipboardItem, Context, Div, MouseButton, canvas, div, prelude::*, px, rgb};
+
+/// Below this width, the sections of the Inspector leave less room around their texts.
+const NARROW: gpui::Pixels = px(190.);
+/// Below this one, their buttons do too.
+const TIGHT: gpui::Pixels = px(150.);
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum InputTarget {
@@ -336,8 +342,8 @@ impl Workbench {
                     input.text.pop();
                 }
             }
-            "a" if key.modifiers.platform => input.select_all = true,
-            "v" if key.modifiers.platform => {
+            "a" if crate::keys::command(key.modifiers) => input.select_all = true,
+            "v" if crate::keys::command(key.modifiers) => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                     input.insert(&text);
                 }
@@ -445,6 +451,7 @@ impl Workbench {
                     .when(input.is_some(), |control| control.bg(rgb(theme::get().selected)))
                     .id(property.key())
                     .relative()
+                    .children(self.point_of(format!("optics:{}", property.key()), cx))
                     .children(self.modes.optics.then(|| {
                         let entity = cx.entity();
                         canvas(
@@ -528,6 +535,7 @@ impl Workbench {
             .text_size(theme::text(11.))
             .id("inspect-camera-view")
             .relative()
+            .children(self.point_of("camera:preview".into(), cx))
             .tooltip(|_, cx| theme::tooltip(cx, "Voir depuis la caméra sélectionnée"))
             .children(self.modes.optics.then(|| {
                 let entity = cx.entity();
@@ -562,6 +570,9 @@ impl Workbench {
     fn inspector_node(&self, row: &SceneNode, cx: &mut Context<Self>) -> Div {
         let path = row.path.clone();
         let rename = self.rename_input.is_none() && self.can_rename();
+        let class = Fit::new(row.class.clone()).folded();
+        // A narrow panel shows no class.
+        let about = format!("{} · {}", row.name, row.class);
         div()
             .flex()
             .flex_none()
@@ -570,6 +581,7 @@ impl Workbench {
             .child(theme::dot(node_color(row)))
             .child(
                 div()
+                    .id("inspected-node")
                     .min_w_0()
                     .flex_1()
                     .flex()
@@ -577,21 +589,19 @@ impl Workbench {
                     .child(
                         div()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .truncate()
-                            .child(row.name.clone()),
+                            .relative()
+                            .children(self.point_of("name:node".into(), cx))
+                            .child(div().truncate().child(row.name.clone())),
                     )
-                    .child(
-                        div()
-                            .text_size(theme::text(11.))
-                            .text_color(rgb(theme::get().muted))
-                            .truncate()
-                            .child(row.class.clone()),
-                    ),
+                    .child(div().text_size(theme::text(11.)).text_color(rgb(theme::get().muted)).child(class))
+                    .tooltip(move |_, cx| theme::tooltip(cx, about.clone())),
             )
             .child(
                 theme::icon_quiet(crate::icons::COPY)
                     .size(theme::tall(24.))
                     .id("copy-node-path")
+                    .relative()
+                    .children(self.point_of("node:copy-path".into(), cx))
                     .tooltip(move |_, cx| {
                         theme::tooltip(cx, format!("Copier le chemin du nœud ({path})"))
                     })
@@ -606,6 +616,8 @@ impl Workbench {
                 theme::icon_quiet(crate::icons::RENAME)
                     .size(theme::tall(24.))
                     .id("rename-node")
+                    .relative()
+                    .children(self.point_of("node:rename".into(), cx))
                     .tooltip(theme::hint(self.tip("Renommer le nœud", crate::commands::Command::Rename)))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -820,20 +832,15 @@ impl Workbench {
             .items_center()
             .justify_between()
             .px_1()
-            .child(div().text_size(theme::text(11.)).text_color(rgb(theme::get().muted)).child("Enfants modifiables"))
+            .gap_1()
+            .child(self.row_name("Enfants modifiables", cx))
             .child(
                 theme::action(if on { "Oui" } else { "Non" }, enabled)
+                    .flex_none()
                     .text_size(theme::text(11.))
                     .h(theme::tall(21.))
                     .relative()
-                    .children(self.verify.is_some().then(|| {
-                        let entity = cx.entity();
-                        crate::workspaces::hit_point(move |point, cx| {
-                            entity.update(cx, |this, _| {
-                                this.test.points.insert("editable-children".into(), point);
-                            });
-                        })
-                    }))
+                    .children(self.point_of("editable-children".into(), cx))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
@@ -853,6 +860,19 @@ impl Workbench {
             )
     }
 
+    /// The name of a row, cut before its button and whole in a tooltip.
+    fn row_name(&self, name: &'static str, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        div()
+            .id(name)
+            .relative()
+            .min_w_0()
+            .text_size(theme::text(11.))
+            .text_color(rgb(theme::get().muted))
+            .children(self.point_of(format!("name:{name}"), cx))
+            .tooltip(theme::hint(name))
+            .child(div().truncate().child(name))
+    }
+
     pub(super) fn visibility_row(&self, visible: bool, editable: bool, cx: &mut Context<Self>) -> Div {
         let verify = self.verify.is_some() && (self.test.step == 11 && !self.modes.gizmo || self.modes.late);
         div()
@@ -861,17 +881,15 @@ impl Workbench {
             .items_center()
             .justify_between()
             .px_1()
-            .child(
-                div()
-                    .text_size(theme::text(11.))
-                    .text_color(rgb(theme::get().muted))
-                    .child("Visibilité locale"),
-            )
+            .gap_1()
+            .child(self.row_name("Visibilité locale", cx))
             .child(
                 theme::action(if visible { "Visible" } else { "Masqué" }, editable)
+                    .flex_none()
                     .text_size(theme::text(11.))
                     .h(theme::tall(21.))
                     .relative()
+                    .children(self.point_of("visibility".into(), cx))
                     .children(verify.then(|| {
                         let entity = cx.entity();
                         canvas(
@@ -934,6 +952,8 @@ impl Workbench {
                         theme::icon_quiet(crate::icons::REVERT)
                             .size(theme::tall(24.))
                             .id(format!("reset-{}", component.key()))
+                            .relative()
+                            .children(self.point_of(format!("reset:{}", component.label()), cx))
                             .tooltip(move |_, cx| theme::tooltip(cx, format!("Réinitialiser la propriété {label}")))
                             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
                                 this.number_input = None;
@@ -943,11 +963,13 @@ impl Workbench {
                     })),
             )
             .child(match axes {
-                Some(axes) => div()
-                    .flex()
-                    .rounded(px(3.))
-                    .bg(rgb(theme::get().field))
-                    .children(axes.into_iter().enumerate().map(|(axis, value)| self.axis_input(component, axis, value, editable, cx))),
+                Some(axes) => {
+                    // One under the other when a number has no room beside the others.
+                    let stacked = self.inspector_pane.size.width < px(220.);
+                    let fields = axes.into_iter().enumerate().map(|(axis, value)| self.axis_input(component, axis, value, editable, cx));
+                    let fields = fields.map(|field| div().flex().when(!stacked, |place| place.flex_1().min_w_0()).child(field));
+                    div().flex().when(stacked, |list| list.flex_col()).rounded(px(3.)).bg(rgb(theme::get().field)).children(fields)
+                }
                 None => div().pl(px(8.)).text_color(rgb(theme::get().muted)).child("Cette base ne peut pas être décomposée."),
             })
     }
@@ -965,6 +987,8 @@ impl Workbench {
         } else {
             ""
         };
+        let narrow = self.inspector_pane.size.width < NARROW;
+        let tight = self.inspector_pane.size.width < TIGHT;
         div()
             .flex()
             .flex_none()
@@ -983,20 +1007,23 @@ impl Workbench {
                     .px_1()
                     .child(
                         div()
+                            .id(format!("title-{}", component.key()))
                             .flex_1()
                             .min_w_0()
-                            .truncate()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(component.label()),
+                            .when(narrow, |title| title.tooltip(theme::hint(component.label())))
+                            .child(Fit::new(component.label()).or_cut().over(0, self.point_of(format!("name:{}", component.label()), cx).filter(|_| narrow))),
                     )
                     .children(editable.then(|| {
-                        theme::quiet(format!("Pas {step}{unit}"))
+                        theme::quiet(if tight { format!("{step}{unit}") } else { format!("Pas {step}{unit}") })
                             // The name of the row needs the room in a narrow panel.
-                            .when(self.inspector_pane.size.width < px(190.), |button| button.px(px(2.)))
+                            .when(narrow, |button| button.px(px(2.)))
                             .flex_none()
                             .text_size(theme::text(10.))
                             .h(theme::tall(21.))
                             .id(format!("step-{}", component.key()))
+                            .relative()
+                            .children(self.point_of(format!("step:{}", component.label()), cx))
                             .tooltip(|_, cx| {
                                 theme::tooltip(cx, "Changer le pas des boutons − et +")
                             })
@@ -1013,6 +1040,8 @@ impl Workbench {
                         theme::icon_quiet(crate::icons::REVERT)
                             .size(theme::tall(21.))
                             .id(format!("reset-{}", component.key()))
+                            .relative()
+                            .children(self.point_of(format!("reset:{}", component.label()), cx))
                             .tooltip(move |_, cx| {
                                 theme::tooltip(
                                     cx,
@@ -1043,12 +1072,15 @@ impl Workbench {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap_1()
+                                .gap(px(if tight { 2. } else { 4. }))
                                 .child(self.axis_input(component, axis, value, editable, cx))
                                 .child(
                                     theme::action("−", editable)
-                                        .px_2()
+                                        .flex_none()
+                                        .px(px(if tight { 2. } else { 8. }))
                                         .h(theme::tall(21.))
+                                        .relative()
+                                        .children(self.point_of(format!("less:{}:{axis}", component.label()), cx))
                                         .on_mouse_down(
                                             MouseButton::Left,
                                             cx.listener(move |this, _, _, cx| {
@@ -1062,9 +1094,11 @@ impl Workbench {
                                 )
                                 .child(
                                     theme::action("+", editable)
-                                        .px_2()
+                                        .flex_none()
+                                        .px(px(if tight { 2. } else { 8. }))
                                         .h(theme::tall(21.))
                                         .relative()
+                                        .children(self.point_of(format!("more:{}:{axis}", component.label()), cx))
                                         .children(verify.then(|| {
                                             let entity = cx.entity();
                                             canvas(
@@ -1126,25 +1160,18 @@ impl Workbench {
             None => format!("{value:.3}"),
         };
         let tint = theme::get().axes[axis];
+        let tight = self.inspector_pane.size.width < TIGHT;
         let angle = theme::godot_style() && component == Component::Rotation && input.is_none();
-        let point = self.modes.level.then(|| {
-            let entity = cx.entity();
-            let name = format!("axis:{}:{axis}", component.label());
-            crate::workspaces::hit_point(move |point, cx| {
-                entity.update(cx, |this, _| {
-                    this.test.points.insert(name.clone(), point);
-                });
-            })
-        });
         div()
             .relative()
-            .children(point)
+            .children(self.point_of(format!("axis:{}:{axis}", component.label()), cx))
             .flex()
             .flex_1()
+            .min_w_0()
             .h(px(if theme::godot_style() { 28. } else { 21. }))
             .items_center()
-            .gap_1()
-            .px_2()
+            .gap(px(if tight { 2. } else { 4. }))
+            .px(px(if tight { 4. } else { 8. }))
             .rounded(crate::theme::small())
             .border_1()
             .border_color(rgb(if input.is_some() {
@@ -1174,14 +1201,18 @@ impl Workbench {
             )
             .child(
                 div()
+                    .id(format!("value-{}-{axis}", component.key()))
                     .flex_1()
                     .min_w_0()
+                    .when(self.inspector_pane.size.width < NARROW && input.is_none(), |value| value.tooltip(theme::hint(caption.clone())))
                     .when(!theme::godot_style(), |value| value.text_right())
                     .truncate()
                     .map(|text| if angle {
                         text.flex().gap(px(2.)).child(caption).child(div().text_color(rgb(theme::get().disabled)).child("°"))
-                    } else {
+                    } else if input.is_some() {
                         text.child(caption)
+                    } else {
+                        text.child(Fit::new(caption).or_cut())
                     }),
             )
             // Godot marks the angle between -360° and 360° under its value.

@@ -9,6 +9,7 @@ use crate::files::{ProjectFileDrag, SceneFileDrag};
 use crate::inspector::{InputTarget, NumberInput};
 use crate::properties::{NodeProperty, flatten};
 use crate::{Workbench, icons, layout::Panel, theme};
+use crate::system::PathText as _;
 use gpui::{Context, Div, MouseButton, NavigationDirection, ScrollHandle, Stateful, div, prelude::*, px, rgb};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -161,21 +162,6 @@ pub(crate) fn autoload_name(path: &str) -> String {
             letters.next().into_iter().flat_map(char::to_uppercase).chain(letters)
         })
         .collect()
-}
-
-/// The key code of the event macOS is sending: where the key is, whatever the layout prints on it.
-fn key_code() -> Option<u16> {
-    use objc2::{class, msg_send, runtime::AnyObject};
-    // On the main thread, during a key event. Other events have no key code.
-    unsafe {
-        let application: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
-        let event: *mut AnyObject = msg_send![application, currentEvent];
-        if event.is_null() {
-            return None;
-        }
-        let kind: usize = msg_send![event, type];
-        matches!(kind, 10 | 12).then(|| msg_send![event, keyCode])
-    }
 }
 
 impl Project {
@@ -529,7 +515,7 @@ impl Workbench {
         }
         let modifiers = key.modifiers;
         self.capture_event(json!({
-            "key": key.key, "code": key_code().map_or(-1, i32::from), "alt": modifiers.alt, "shift": modifiers.shift, "ctrl": modifiers.control, "meta": modifiers.platform,
+            "key": key.key, "code": crate::system::key_code().map_or(-1, i32::from), "alt": modifiers.alt, "shift": modifiers.shift, "ctrl": modifiers.control, "meta": modifiers.platform,
         }));
         true
     }
@@ -538,7 +524,7 @@ impl Workbench {
     pub(crate) fn capture_modifiers(&mut self, modifiers: gpui::Modifiers) -> bool {
         let Some(capture) = &mut self.project.capture else { return false };
         if modifiers.modified() {
-            capture.modifier = key_code();
+            capture.modifier = crate::system::key_code();
             return true;
         }
         let Some(code) = capture.modifier.take() else { return false };
@@ -598,7 +584,7 @@ impl Workbench {
                 )
         };
         let history = theme::tool_group().child(step(false, !project.past.is_empty(), cx)).child(step(true, !project.future.is_empty(), cx)).child(
-            theme::icon_quiet(icons::RELOAD).id("project-reload").size(theme::tall(24.)).tooltip(theme::hint("Relire project.godot")).on_mouse_down(
+            theme::icon_quiet(icons::RELOAD).id("project-reload").relative().children(self.point_of("project:reload".into(), cx)).size(theme::tall(24.)).tooltip(theme::hint("Relire project.godot")).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     if this.project.pending.is_none() {
@@ -650,7 +636,7 @@ impl Workbench {
                 }),
             );
         let clear = (!project.search.is_empty()).then(|| {
-            theme::icon_quiet(icons::CLOSE).id("project-search-clear").size(theme::tall(20.)).tooltip(theme::hint("Vider la recherche")).on_mouse_down(
+            theme::icon_quiet(icons::CLOSE).id("project-search-clear").relative().children(self.point_of("project:search:clear".into(), cx)).size(theme::tall(20.)).tooltip(theme::hint("Vider la recherche")).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     this.project.search.clear();
@@ -990,7 +976,7 @@ impl Workbench {
     }
 
     fn drop_autoload(&mut self, path: &Path, cx: &mut Context<Self>) {
-        if let Err(error) = self.add_autoload("", &path.to_string_lossy()) {
+        if let Err(error) = self.add_autoload("", &path.slashed()) {
             self.status = error;
         }
         cx.notify();

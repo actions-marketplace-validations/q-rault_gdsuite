@@ -8,7 +8,7 @@ use crate::commands::{Command, ProfileId};
 use crate::layout::Panel;
 use crate::{TestInput, Workbench, demo, run_test_input};
 use gpui::{App, EntityInputHandler, WeakEntity, Window, point, px};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 const SHADER: &str = "res://shader/tint.gdshader";
 const SCRIPT: &str = "res://player/player.gd";
@@ -190,7 +190,7 @@ impl Interface<'_> {
                 assert!(self.shader_text().contains("\n//\tALBEDO"), "{}", self.shader_text());
                 self.key("cmd-k");
                 assert_eq!(self.shader_text(), before);
-                self.key("cmd-shift-down");
+                self.code_key("cmd-shift-down");
                 assert_eq!((self.shader_text().matches("ALBEDO").count(), self.cursor()), (3, (5, 1)));
                 self.key("alt-up");
                 assert_eq!(self.cursor(), (4, 1));
@@ -210,7 +210,7 @@ impl Interface<'_> {
                 self.choose_in("Édition", &["Repli", "Replier ou déplier la ligne"]);
                 assert_eq!((self.view().1, self.cursor().0), (rows - 2, 3), "the body goes, and its braces stay");
                 self.picture();
-                self.key("cmd-ctrl-f");
+                self.code_key("cmd-ctrl-f");
                 assert_eq!(self.view().1, rows);
                 self.choose_in("Atteindre", &["Signets", "Ajouter ou retirer un signet"]);
                 self.put_cursor(0, 0);
@@ -353,7 +353,7 @@ pub(super) fn run(entity: &WeakEntity<Workbench>, window: &mut Window, cx: &mut 
                     window.draw(cx).clear(cx);
                     let waiting = entity
                         .update(cx, |this, _| {
-                            assert!(start.elapsed() < Duration::from_secs(70), "{name} step {step}: {}", this.status);
+                            assert!(start.elapsed() < crate::verify::patience(70), "{name} step {step}: {}", this.status);
                             // The steps go on while B holds a vertex, to look at the drag.
                             (this.busy() && this.vertex_snap.is_none()) || this.properties.pending.is_some() || this.properties.pending_edit.is_some() || this.external.running()
                         })

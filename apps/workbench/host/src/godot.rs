@@ -5,9 +5,10 @@
 
 use crate::document::Mark;
 use crate::commands::Command;
+use crate::fit::Fit;
 use crate::inspector::{InputTarget, NumberInput};
 use crate::layout::Panel;
-use crate::workspaces::{DragLabel, hit_point};
+use crate::workspaces::DragLabel;
 use crate::{SceneNode, Workbench, icons, theme};
 use gpui::{App, Context, Div, MouseButton, SharedString, Stateful, Window, div, prelude::*, px, rgb};
 use std::borrow::Cow;
@@ -183,13 +184,7 @@ impl Workbench {
 
     pub(crate) fn point_of(&self, name: String, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         self.verify.is_some().then(|| {
-            let entity = cx.entity();
-            crate::workspaces::hit_box(move |hitbox, cx| {
-                entity.update(cx, |this, _| {
-                    let point = this.test.mark(name.clone(), hitbox);
-                    this.test.points.insert(name.clone(), point);
-                });
-            })
+            mark_point(&cx.entity(), name)
         })
     }
 
@@ -288,11 +283,13 @@ impl Workbench {
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(rgb(color))
                             .child(panel.label())
+                            .relative()
+                            .children(self.point_of(format!("godot:tab:{panel:?}"), cx))
                             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.reveal_panel(panel, cx);
                             }))
-                            .child(theme::icon_quiet(icons::CLOSE).size(theme::tall(18.)).on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
+                            .child(theme::icon_quiet(icons::CLOSE).size(theme::tall(18.)).relative().children(self.point_of(format!("godot:close:{panel:?}"), cx)).on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.update_layout(cx, |layout| layout.toggle(panel));
                             })))
@@ -499,6 +496,7 @@ impl Workbench {
         });
         let panels: Vec<_> = panels.collect();
         let current = panels.iter().position(|panel| self.panel_shown(*panel));
+        let help = self.search_help();
         let names = panels.into_iter().map(|panel| {
                 let shown = self.panel_shown(panel);
                 let label = match panel {
@@ -538,16 +536,21 @@ impl Workbench {
             .child(self.strip("bottom", current, (0., 9.), names, cx))
             .child(
                 div()
+                    .id("godot-status")
+                    // It is often longer than its place.
+                    .when(!self.status.is_empty(), |status| status.tooltip(theme::hint(self.status.clone())))
                     .flex_1()
-                    .min_w_0()
+                    .map(|status| if help.is_some() { status } else { status.min_w_0().truncate() })
                     .px_2()
-                    .truncate()
                     .text_right()
                     .text_size(theme::text(12.))
                     .text_color(rgb(palette.muted))
                     .relative()
                     .children(self.point_of("godot:status".into(), cx))
-                    .child(self.status.clone()),
+                    .map(|status| match help {
+                        Some(shorter) => status.child(Fit::new(crate::keys::label(self.status.clone())).or_texts(shorter)),
+                        None => status.child(crate::keys::label(self.status.clone())),
+                    }),
             )
             .child(div().flex_none().w(px(2.)).h(theme::tall(24.)).bg(rgb(palette.window)))
             .child(div().flex_none().px_2().text_color(rgb(palette.muted)).child("4.8.stable"))
@@ -559,6 +562,7 @@ impl Workbench {
         let script = self.can_attach_script();
         div()
             .flex()
+            .flex_wrap()
             .flex_none()
             .items_center()
             .gap_1()
@@ -587,38 +591,46 @@ impl Workbench {
     }
 
     /// A filter over a dock's rows, which follows the text as it is typed.
-    pub(crate) fn filter_field(&self, target: InputTarget, value: &str, hint: &'static str, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn filter_field(&self, target: InputTarget, value: &str, hint: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
         let palette = theme::get();
         let input = self.number_input.as_ref().filter(|input| input.target == target);
         let (text, filled) = search_text(input, value, hint);
         let kept = value.to_owned();
+        let side = |width| div().w(px(width)).min_w_0();
         div()
+            .id(SharedString::from(format!("filter-{hint}")))
+            // On all of the field: its hint may have no width.
+            .tooltip(theme::hint(hint))
             .relative()
             .flex()
             .flex_1()
-            .min_w_0()
+            .min_w(px(16.))
             .items_center()
-            .gap_1()
             .h(theme::tall(BUTTON))
-            .px(px(8.))
             .rounded(px(4.))
             .bg(rgb(palette.field))
             .when(input.is_some(), |field| field.border_1().border_color(rgb(palette.accent)))
             .cursor_text()
             .text_color(rgb(if filled { palette.text } else { palette.disabled }))
             .children(self.point_of(format!("filter:{hint}"), cx))
-            // In a narrow panel the hint is cut, as in Godot: the pointer shows it whole.
-            .child(div().id(SharedString::from(format!("hint-{hint}"))).tooltip(theme::hint(hint)).flex_1().min_w_0().truncate().child(text))
+            // The empty sides give their place before the icon does.
+            .child(side(8.))
+            // In a narrow panel the hint is cut, as in Godot, and hidden when less than half of it shows: the pointer gives it whole.
+            .child(div().flex_1().min_w_0().truncate().map(|field| {
+                if filled { field.child(text) } else { field.child(Fit::new(text).or_start().over(0, self.point_of(format!("hint:{hint}"), cx))) }
+            }))
+            .child(side(4.))
             .child(if filled && !value.is_empty() {
-                theme::icon_quiet(icons::CLOSE).size(theme::tall(18.)).on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
+                theme::icon_quiet(icons::CLOSE).size(theme::tall(18.)).relative().children(self.point_of(format!("filter-clear:{hint}"), cx)).on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.set_filter(target, "");
                     this.number_input = None;
                     cx.notify();
                 }))
             } else {
-                div().child(theme::icon("Search", palette.text))
+                div().flex_none().child(theme::icon("Search", palette.text))
             })
+            .child(side(8.))
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
                 this.number_input = Some(NumberInput { target, text: kept.clone(), select_all: true });
                 window.focus(&this.focus, cx);
@@ -679,6 +691,7 @@ impl Workbench {
                 arrow: (!filtered && self.nodes.get(index + 1).is_some_and(|next| next.depth > self.nodes[index].depth))
                     .then(|| !self.godot.collapsed.contains(&self.nodes[index].path)),
                 entity: cx.entity(),
+                kind: self.verify.is_some().then_some("node"),
                 toggle: Self::toggle_node_children,
             })
             .collect()
@@ -775,7 +788,9 @@ impl Workbench {
                     .pl(px(8.))
                     .font_weight(gpui::FontWeight::BOLD)
                     .children(row.map(|row| picture(if icons::path(&row.class).is_some() { &row.class } else { "Node" })))
-                    .child(div().flex_1().min_w_0().truncate().children(row.map(|row| row.name.clone())))
+                    .child(div().flex_1().min_w_0().children(row.map(|row| {
+                        div().id("inspected-node").relative().children(self.point_of("name:node".into(), cx)).tooltip(theme::hint(format!("{} · {}", row.name, row.class))).child(div().truncate().child(row.name.clone()))
+                    })))
                     .children(row.map(|_| self.command_button(icons::COPY, "Copier le chemin du nœud", Command::CopyNodePath, true, cx)))
                     .children(row.filter(|_| self.can_rename()).map(|_| self.command_button(icons::RENAME, "Renommer le nœud", Command::Rename, true, cx))),
             )
@@ -812,6 +827,18 @@ impl Workbench {
     }
 }
 
+/// Keeps where a control is under this name, for `check.sh session` and `check.sh
+/// layout`: only for a list that draws its rows without `self`. See `point_of`.
+pub(crate) fn mark_point(entity: &gpui::Entity<Workbench>, name: String) -> impl IntoElement + use<> {
+    let entity = entity.clone();
+    crate::workspaces::hit_box(move |hitbox, cx| {
+        entity.update(cx, |this, _| {
+            let point = this.test.mark(name.clone(), hitbox);
+            this.test.points.insert(name.clone(), point);
+        });
+    })
+}
+
 /// The left of a row of the scene tree.
 pub(crate) struct RowMargin {
     pub(crate) depth: usize,
@@ -819,6 +846,8 @@ pub(crate) struct RowMargin {
     /// A parent's arrow, and whether its children are shown.
     pub(crate) arrow: Option<bool>,
     pub(crate) entity: gpui::Entity<Workbench>,
+    /// In the tests, what the row is: a node and a file can have the same path.
+    pub(crate) kind: Option<&'static str>,
     /// What the arrow does with the row's path.
     pub(crate) toggle: fn(&mut Workbench, &str),
 }
@@ -862,6 +891,7 @@ impl RowMargin {
                     .top(px((theme::scaled(ROW) - 16.) / 2.))
                     .cursor_pointer()
                     .child(theme::icon(if open { "GuiTreeArrowDown" } else { "GuiTreeArrowRight" }, theme::get().muted))
+                    .children(self.kind.map(|kind| mark_point(&self.entity, format!("arrow:{kind}:{path}"))))
                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                         cx.stop_propagation();
                         entity.update(cx, |this, cx| {
@@ -890,14 +920,7 @@ pub(crate) fn row_buttons(row: &SceneNode, index: usize, verify: bool, entity: &
             .relative()
             .cursor_pointer()
             .tooltip(theme::hint(tip))
-            .children(verify.then(|| {
-                let (geometry, name) = (entity.clone(), format!("{icon}:{}", row.path));
-                hit_point(move |point, cx| {
-                    geometry.update(cx, |this, _| {
-                        this.test.points.insert(name.clone(), point);
-                    });
-                })
-            }))
+            .children(verify.then(|| mark_point(&entity, format!("{icon}:{}", row.path))))
             .child(theme::icon(icon, theme::get().text))
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 cx.stop_propagation();

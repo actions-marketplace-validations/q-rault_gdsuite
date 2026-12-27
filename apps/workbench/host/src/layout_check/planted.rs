@@ -26,17 +26,22 @@ enum Layout {
     MenuCutByItsPanel,
     DialogTooWide,
     ShortenedLabel,
+    LabelsLikeFiles,
     CutLabel,
     NoSize,
     TabsWithArrows,
     TabsWithDeadArrow,
+    ScrollingTexts,
+    TextsWithoutScroll,
+    CutTextThatScrolls,
+    TextLongerThanItsScroll,
 }
 
 impl Layout {
     /// The problems it must give: a part of the control's name, the kind and whether it is serious.
     fn expected(self) -> &'static [(&'static str, Kind, bool)] {
         match self {
-            Self::Sound | Self::ScrollingTabs | Self::TabsWithArrows => &[],
+            Self::Sound | Self::ScrollingTabs | Self::TabsWithArrows | Self::ScrollingTexts => &[],
             Self::TabsWithoutScroll => &[("tab:2", Kind::Cut, true), ("tab:3", Kind::Hidden, true), ("tab:4", Kind::Hidden, true)],
             Self::CoveredButton => &[("button", Kind::Covered, true)],
             Self::ButtonUnderNamedTwin | Self::ButtonUnderItsChild => &[("button", Kind::Covered, true)],
@@ -47,14 +52,18 @@ impl Layout {
             Self::MenuCutByItsPanel => &[("floating:menu", Kind::Cut, true)],
             Self::DialogTooWide => &[("floating:dialog", Kind::TooLarge, true)],
             Self::ShortenedLabel => &[("text of button", Kind::TextShortened, true)],
+            Self::LabelsLikeFiles => &[("Paramètres", Kind::TextShortened, true), ("Renommer", Kind::TextShortened, true)],
             Self::CutLabel => &[("text of button", Kind::TextCut, false)],
             Self::NoSize => &[("button", Kind::Squashed, true)],
             // The wheel still brings the tabs.
             Self::TabsWithDeadArrow => &[("strip:tabs:right", Kind::DeadArrow, true)],
+            Self::TextsWithoutScroll => &[("in the window", Kind::TextCut, true), ("in the window", Kind::TextCut, true)],
+            // Each row scrolls, and its text stays cut.
+            Self::CutTextThatScrolls | Self::TextLongerThanItsScroll => &[("in the window", Kind::TextCut, true)],
         }
     }
 
-    const ALL: [Self; 17] = [
+    const ALL: [Self; 22] = [
         Self::Sound,
         Self::ScrollingTabs,
         Self::TabsWithoutScroll,
@@ -68,10 +77,15 @@ impl Layout {
         Self::MenuCutByItsPanel,
         Self::DialogTooWide,
         Self::ShortenedLabel,
+        Self::LabelsLikeFiles,
         Self::CutLabel,
         Self::NoSize,
         Self::TabsWithArrows,
         Self::TabsWithDeadArrow,
+        Self::ScrollingTexts,
+        Self::TextsWithoutScroll,
+        Self::CutTextThatScrolls,
+        Self::TextLongerThanItsScroll,
     ];
 }
 
@@ -116,6 +130,12 @@ impl Planted {
     }
 }
 
+/// Texts without a name that start alike: the edge of a row of 250 px leaves
+/// a few letters of the third one, which could be of any. In boxes of their own or not.
+fn texts(boxed: bool) -> Vec<Div> {
+    ["Lanterne", "Lancer", "Langage", "Exporter le projet…"].map(|text| div().flex_none().w(px(115.)).whitespace_nowrap().when(boxed, |text| text.overflow_hidden()).child(text)).into()
+}
+
 impl Render for Planted {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let window = div().size_full().relative().bg(rgb(0x202020)).text_color(rgb(0xffffff)).text_size(px(13.));
@@ -157,8 +177,22 @@ impl Render for Planted {
             Layout::MenuCutByItsPanel => window.child(div().relative().size(px(150.)).overflow_hidden().child(floating(self, "menu", cx).left(px(60.)).top(px(20.)).size(px(120.)))),
             Layout::DialogTooWide => window.child(floating(self, "dialog", cx).left(px(-20.)).top(px(50.)).w(px(440.)).h(px(100.))),
             Layout::ShortenedLabel => window.child(self.named("button", cx).w(px(70.)).child(div().w_full().truncate().child("Réinitialiser la disposition"))),
+            // Each label starts like the file next to it, which may be shortened: after it, then before.
+            Layout::LabelsLikeFiles => {
+                window.children(["Paysage_du_matin.tscn", "Paramètres avancés", "Renommer le nœud choisi", "Refuge_de_nuit.tscn"].map(|text| div().w(px(60.)).truncate().child(text)))
+            }
             Layout::CutLabel => window.child(self.named("button", cx).w(px(70.)).child(div().w_full().overflow_hidden().whitespace_nowrap().child("Réinitialiser la disposition"))),
             Layout::NoSize => window.child(self.named("button", cx).w_0()),
+            Layout::ScrollingTexts => window
+                .child(div().id("texts").flex().w(px(250.)).overflow_x_scroll().children(texts(false)))
+                .child(div().id("boxed").flex().w(px(250.)).overflow_x_scroll().children(texts(true)))
+                // The label with its dots, at the edge, next to the same words without them.
+                .child(div().id("dots").flex().w(px(250.)).overflow_x_scroll().children(["Lancer", "Exporter le projet…", "Exporter le projet"].map(|text| div().flex_none().w(px(135.)).child(text)))),
+            Layout::TextsWithoutScroll => window.child(div().flex().w(px(250.)).overflow_hidden().children(texts(false))).child(div().flex().w(px(250.)).overflow_hidden().children(texts(true))),
+            Layout::CutTextThatScrolls => window.child(
+                div().id("texts").flex().w(px(250.)).overflow_x_scroll().child(div().flex_none().w(px(200.)).child("Lancer")).child(div().flex_none().w(px(70.)).overflow_hidden().whitespace_nowrap().child("Réinitialiser la disposition")),
+            ),
+            Layout::TextLongerThanItsScroll => window.child(div().id("texts").w(px(250.)).overflow_x_scroll().child(div().w(px(270.)).whitespace_nowrap().child(LONG))),
             Layout::TabsWithArrows | Layout::TabsWithDeadArrow => {
                 let arrow = |side: &str, by: f32, cx: &mut Context<Self>| {
                     self.named(format!("strip:tabs:{side}"), cx).w(px(18.)).on_mouse_down(
@@ -251,7 +285,16 @@ fn nothing_is_lost_without_a_word() -> usize {
         }
         !right
     });
-    broken.count()
+    // A screen that is only visited at one size.
+    let once: Screens = serde_json::from_str(&report(&[("panel", 0, &["a"])]).as_screens(&sizes)).expect("the list can be read again");
+    let wrong = [(0, true), (1, false)].into_iter().filter(|&(size, passes)| {
+        let (text, passed) = report(&[("panel", size, &["a"])]).against(&Known::default(), &once);
+        if passed != passes {
+            println!("FAIL a screen of one size, visited at {}: {text}", sizes[size]);
+        }
+        passed != passes
+    });
+    broken.count() + wrong.count()
 }
 
 /// The rules of the list itself: how many are broken.

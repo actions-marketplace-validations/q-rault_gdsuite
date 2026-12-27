@@ -2,7 +2,8 @@ mod entries;
 pub(crate) mod places;
 
 use crate::file_actions::folder_target;
-use crate::{Workbench, layout::Panel, theme};
+use crate::{Workbench, fit::Fit, layout::Panel, theme};
+use crate::system::PathText as _;
 use places::FilesMenu;
 use gpui::{
     ClipboardItem, Context, Div, MouseButton, Pixels, Point, ScrollStrategy,
@@ -27,7 +28,7 @@ pub struct ProjectFileDrag(pub PathBuf);
 
 impl ProjectFileDrag {
     pub fn resource_path(&self) -> String {
-        format!("res://{}", self.0.display())
+        format!("res://{}", self.0.slashed())
     }
 }
 
@@ -263,7 +264,7 @@ impl Files {
             let place = tree.len();
             let open = file.kind == Kind::Folder && (!filter.is_empty() || self.opened.contains(&path));
             let depth = path.components().count();
-            tree.push(Entry { name: path.to_string_lossy().into_owned(), kind: file.kind, depth, open });
+            tree.push(Entry { name: path.slashed(), kind: file.kind, depth, open });
             if open && let Ok(files) = Self::read(&self.root.join(&path), self.sort) {
                 self.grow(files, &path, filter, tree);
             }
@@ -285,7 +286,7 @@ impl Files {
 
     fn resolve(&self, relative: &Path) -> io::Result<PathBuf> {
         let path = self.root.join(relative);
-        if path.canonicalize()? != path || !path.starts_with(&self.root) {
+        if path.real()? != path || !path.starts_with(&self.root) {
             return Err(io::Error::other("Ce chemin sort du dossier du projet."));
         }
         Ok(path)
@@ -353,7 +354,7 @@ impl Files {
     }
 
     pub(crate) fn resource_path(&self, name: &str) -> String {
-        format!("res://{}", self.directory.join(name).display())
+        format!("res://{}", self.directory.join(name).slashed())
     }
 
     /// The names the folder shows.
@@ -370,7 +371,7 @@ impl Workbench {
             Path::new(name).extension().and_then(|ext| ext.to_str()) == Some("tscn")
                 && files.directory.join(name) != Path::new(&self.scene)
         });
-        let path = format!("res://{}", files.directory.display());
+        let path = format!("res://{}", files.directory.slashed());
         // A name to type or a question takes the place of the actions.
         let prompt = self.file_prompt(cx);
         let prompted = prompt.is_some();
@@ -406,6 +407,7 @@ impl Workbench {
                         theme::icon_action(crate::icons::PARENT_FOLDER, !files.directory.as_os_str().is_empty())
                             .id("files-parent")
                             .relative()
+                            .children(self.point_of("files:parent".into(), cx))
                             // A file dropped here goes up one folder.
                             .when_some(parent, |button, parent| folder_target(button, parent, entity_target))
                             .children(verify.then(|| {
@@ -428,12 +430,13 @@ impl Workbench {
                     )
                     .child(
                         div()
+                            .id("files-path")
                             .min_w_0()
                             .flex_1()
-                            .truncate()
                             .text_size(theme::text(11.))
                             .text_color(rgb(theme::get().muted))
-                            .child(path),
+                            .tooltip(theme::hint(path.clone()))
+                            .child(Fit::new(path).or_cut()),
                     )
                     .child({
                         let large = files.large;
@@ -441,6 +444,7 @@ impl Workbench {
                         theme::icon_quiet(icon)
                             .id("files-large")
                             .relative()
+                            .children(self.point_of("files:large".into(), cx))
                             .children(verify.then(|| {
                                 let entity = cx.entity();
                                 hit_point(move |point, cx| {
@@ -503,6 +507,8 @@ impl Workbench {
                     .child(
                         theme::quiet("Copier le chemin")
                             .text_size(theme::text(11.))
+                            .relative()
+                            .children(self.point_of("files:copy-path".into(), cx))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _, _, cx| {
@@ -517,6 +523,8 @@ impl Workbench {
                     .children(selected_scene.then(|| {
                         theme::control("Ouvrir", false)
                             .text_size(theme::text(11.))
+                            .relative()
+                            .children(self.point_of("files:open".into(), cx))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| {
@@ -530,6 +538,7 @@ impl Workbench {
                         theme::quiet("Nouvelle scène héritée")
                             .text_size(theme::text(11.))
                             .relative()
+                            .children(self.point_of("files:inherit".into(), cx))
                             .children(self.modes.inherited.then(|| {
                                 let entity = cx.entity();
                                 hit_point(move |point, cx| {
@@ -547,6 +556,8 @@ impl Workbench {
                     .children(selected_scene.then(|| {
                         theme::quiet("Nouvelle fenêtre")
                             .text_size(theme::text(11.))
+                            .relative()
+                            .children(self.point_of("files:new-window".into(), cx))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, window, cx| {
@@ -562,6 +573,7 @@ impl Workbench {
             .flex()
             .flex_col()
             .bg(rgb(theme::surface(true)))
+            .children(self.point_of("files:pane".into(), cx))
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.files_clicked()))
             .on_mouse_down(MouseButton::Right, cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
                 this.open_files_menu(None, event.position);
@@ -610,9 +622,9 @@ impl Workbench {
         temporary.persist_noclobber(destination).map_err(|error| error.to_string())?;
         std::fs::write(self.preview.join(&relative), &scene).map_err(|error| error.to_string())?;
         let command = format!("register_scene_uid {}", serde_json::json!({
-            "uid": info.uid, "path": format!("res://{}", relative.display())
+            "uid": info.uid, "path": format!("res://{}", relative.slashed())
         }));
-        self.revival.register(&info.uid, &format!("res://{}", relative.display()));
+        self.revival.register(&info.uid, &format!("res://{}", relative.slashed()));
         self.send_command(&command).map_err(|error| error.to_string())?;
         self.files.refresh();
         self.open_tab(&relative)?;
@@ -646,7 +658,7 @@ impl Workbench {
             return;
         }
         let arguments = vec![self.files.root.clone().into(), relative.clone().into()];
-        self.open_window(arguments, relative.display().to_string(), window, cx);
+        self.open_window(arguments, relative.slashed(), window, cx);
     }
 
     /// Opens the window of projects, on its list or on a new project.
@@ -770,12 +782,14 @@ pub(crate) fn scroll_to_test_file(
 mod tests {
     use super::*;
     use std::fs;
+    #[cfg(unix)]
     use std::os::unix::fs::symlink;
 
+    #[cfg(unix)]
     #[test]
     fn browses_project_files_and_rejects_symlink_navigation() {
         let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap();
+        let root = temp.path().real().unwrap();
         fs::write(root.join("project.godot"), "").unwrap();
         fs::write(root.join("start.tscn"), "").unwrap();
         fs::write(root.join("start.tscn.uid"), "").unwrap();
@@ -803,7 +817,7 @@ mod tests {
     #[test]
     fn shows_the_project_as_a_tree() {
         let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap();
+        let root = temp.path().real().unwrap();
         fs::create_dir_all(root.join("scenes/rooms")).unwrap();
         for file in ["project.godot", "start.tscn", "scenes/door.gd", "scenes/rooms/hall.tscn"] {
             fs::write(root.join(file), "").unwrap();

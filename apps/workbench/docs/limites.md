@@ -21,7 +21,7 @@ L’ordre suit ce que la limite coûte à la personne qui utilise l’éditeur. 
 
 ## Plateforme et aperçu
 
-- macOS sur Apple Silicon seulement. Linux et Windows restent à faire (L6).
+- Distribué pour macOS sur Apple Silicon seulement. Il se compile aussi sous Linux et sous Windows (voir **Windows**), sans version à télécharger (L6).
 - ~~Scènes 3D seulement.~~ Levée : voir **Vue 2D**.
 - ~~L’aperçu utilise toujours Forward+.~~ Levée (moteur de rendu de l’aperçu).
 - Une scène sans lumière ou sans environnement reçoit ceux de l’aperçu, comme dans Godot. Le jeu ne les a pas : éteignez-les dans l’en-tête de la vue pour voir le rendu réel.
@@ -42,9 +42,10 @@ L’ordre suit ce que la limite coûte à la personne qui utilise l’éditeur. 
 - Pendant un test ou une session, Godot joue le son dans le vide : personne n’entend un défaut du son lui-même. Le mode `audio` mesure les niveaux des bus. *(sans fenêtre)*
 - Avec `--window`, un jeu lancé n’a pas de limite de temps : seule la version de test en pose une. Si le test est tué, vérifiez avec `./check.sh leftovers`. *(sans fenêtre)*
 - Pour la plupart des modes, le contrôle final de Godot n’importe que ce que le mode a changé. Un défaut qui n’apparaît que dans un import complet du projet se voit avec `./check.sh e2e --isolated`, ou dans les modes `import`, `model`, `daily`, `files`, `classes` et `start`, qui importent toujours tout. *(suite plus rapide)*
-- Les modes n’attendent plus de temps fixe après une action, mais la réponse de Godot : un travail de fond lancé par l’action peut être encore en cours à l’étape suivante. *(suite plus rapide)*
+- Les modes n’attendent plus de temps fixe après une action, mais la réponse de Godot, donnée une fois finie l’image qui contient l’action. Un travail plus long peut être encore en cours à l’étape suivante : l’analyse des scripts, ou une lumière que Godot affine d’image en image. *(suite plus rapide, résultats fiables)*
 - `reopen` ouvre un projet une dizaine de fois et `crash` attend deux fois le silence de Godot : ils fixent la durée minimale de la suite. *(suite plus rapide)*
-- Le mode `cells` réussit même si Godot écrit une erreur pendant le test : elle est seulement comptée dans `summary.txt`. Le mode `particles` vérifie que l’éditeur se dit en pause, pas que Godot arrête les particules. *(suite plus rapide)*
+- ~~Le mode `cells` réussit même si Godot écrit une erreur pendant le test.~~ Levée. *(suite plus rapide, résultats fiables)*
+- ~~Le mode `particles` vérifie que l’éditeur se dit en pause, pas que Godot arrête les particules.~~ Levée pour celles de la carte graphique. Pour celles du processeur, aucun mode ne vérifie la pause. *(suite plus rapide, résultats fiables)*
 - La copie du projet d’une session n’a pas de dépôt Git : **Comparaison** n’y montre rien. *(sans fenêtre)*
 
 ## Scène et nœuds
@@ -458,7 +459,8 @@ L’ordre suit ce que la limite coûte à la personne qui utilise l’éditeur. 
 
 ### Contrôle de mise en page (`check.sh layout`)
 
-- Il ne voit que les contrôles qui ont un nom de test. Environ 109 des 333 endroits cliquables du code n’en ont pas : `python3 tools/unnamed_controls.py list` les donne. Leur texte est quand même contrôlé. *(contrôle de mise en page)*
+- Il voit les contrôles qui ont un nom de test. `check.sh lint` exige ce nom pour les endroits cliquables et vérifie les exceptions de `tests/unnamed-controls.txt` : les gestes de la barre de titre et de la vue, et le clic en dehors d’un menu. *(noms des contrôles)*
+- En 1240×760, ouvrir **Nœuds du projet** dans **Zones** peut masquer le champ du maillage dans l’Inspecteur. En 820×480, le panneau **Éditeur de shader** de l’interface Workbench peut n’avoir de place que pour son en-tête. *(noms des contrôles)*
 - Un contrôle caché par un élément sans nom est trouvé, mais le rapport ne peut pas dire lequel. *(contrôle de mise en page)*
 - Il ne visite pas la fenêtre des projets, les menus et les choix de fichier de macOS, les infobulles, la complétion du code, les questions posées avant de fermer, la découpe de SpriteFrames, les outils des scènes 2D, ni les menus des bus audio et des recherches de **Nœuds du projet**. *(contrôle de mise en page)*
 - Les menus et les dialogues ne s’ouvrent que dans les interfaces Godot et Workbench. Les cinq autres n’ont que leurs panneaux visités. *(contrôle de mise en page)*
@@ -470,7 +472,11 @@ L’ordre suit ce que la limite coûte à la personne qui utilise l’éditeur. 
 - Un texte coupé en haut ou en bas n’est pas signalé : c’est aussi l’aspect d’une ligne au bord d’une liste qui défile. *(contrôle de mise en page)*
 - Les noms, les valeurs, les chemins et le code du projet peuvent être raccourcis : c’est écrit dans `own_text` (`layout_check/visit.rs`). Un nombre, ou un texte dont il ne reste aucune lettre, est signalé. Le nom d’une propriété et l’indication d’un champ vide peuvent aussi être raccourcis, comme dans Godot : une infobulle les donne en entier. *(contrôle de mise en page)*
 - La vue 3D est une vue de macOS, posée sur la fenêtre. Sans fenêtre, le contrôle compare seulement les rectangles : ce qui est sur la vue 3D pendant qu’elle est affichée est dit caché. *(contrôle de mise en page)*
-- Un texte dont il ne reste que quelques lettres au bord d’une rangée qui défile reste signalé quand plusieurs textes ont ces lettres : le contrôle ne le reconnaît pas après le défilement. Un nom qui finit par « … » aussi. *(contrôle de mise en page)*
+- ~~Un texte dont il ne reste que quelques lettres au bord d’une rangée qui défile reste signalé quand plusieurs textes ont ces lettres : le contrôle ne le reconnaît pas après le défilement. Un nom qui finit par « … » aussi.~~ Levée : le contrôle suit toute la rangée quand la molette la déplace. *(contrôle de mise en page)*
+- Un texte au bord d’une rangée qui se répète à l’identique, ou qui change pendant le défilement, reste signalé : le contrôle ne sait pas de combien elle a bougé. *(contrôle de mise en page)*
+- Dans un panneau étroit, le nom du panneau (après son nom court, s’il en a un), la classe du nœud et l’indication d’un filtre disparaissent au lieu d’être coupés, et une infobulle les donne. Le détail de l’en-tête, comme le résumé d’une recherche ou « Lecture seule », est coupé par « … » une fois le nom parti, puis disparaît s’il n’y a de place que pour les boutons : l’infobulle de la poignée le donne alors. Dans les panneaux les plus étroits, les menus deviennent « ⋮ » et l’icône du panneau disparaît aussi. *(contrôle de mise en page)*
+- Dans un Inspecteur de moins de 150 px, le pas des boutons − et + s’affiche sans le mot « Pas ». Un nombre trop long pour son champ est coupé après sa partie entière, ou disparaît : une infobulle le donne. Dans l’arbre de scène, un nom sans place pour une lettre disparaît aussi. *(contrôle de mise en page)*
+- Le contrôle ne lit que ce qui est à l’écran : ce qu’un panneau qui défile cache plus bas n’est cherché que par son nom. Il ne regarde l’Inspecteur jusqu’au bout que pour deux nœuds, à côté de Recherche dans la plus petite fenêtre. *(contrôle de mise en page)*
 - Les couleurs et les contrastes ne sont pas contrôlés. *(contrôle de mise en page)*
 - GitHub ne le lance pas : il faudrait compiler une deuxième fois Workbench, avec `testing`, puis y installer Godot et le projet Platformer. *(contrôle de mise en page)*
 
@@ -648,3 +654,15 @@ La liste des outils absents ou partiels est dans [Couverture de Godot](couvertur
 - Aucune version n’est distribuée : il faut compiler l’éditeur. Il n’est ni signé, ni notarisé. *(entrée dans GDSuite)*
 - Les réglages et les onglets de Scene Workbench, l’ancien nom, sont repris au premier lancement, mais pas ses copies de secours : rouvrez l’ancienne version pour les récupérer. *(entrée dans GDSuite)*
 - Les démos sont dans une release de GitHub et non dans Git : une ancienne version de la page montre donc les démos d’aujourd’hui. *(entrée dans GDSuite)*
+
+## Windows
+
+- L’éditeur se compile et ses tests de bout en bout tournent sans fenêtre, mais rien n’est distribué : `open.sh` demande Git Bash, Python et Rust. GitHub ne vérifie pas encore Windows. *(Windows)*
+- La vraie fenêtre n’est pas testée. Elle n’a pas de boutons pour la réduire, l’agrandir et la fermer. *(Windows)*
+- L’image de la vue passe par le processeur, sans texture partagée. *(Windows)*
+- `layout` compare des mesures faites avec les polices de macOS : il échoue sur Windows. *(Windows)*
+- Un jeu lancé par un test s’arrête avec son éditeur, mais pas au bout de deux minutes comme sur macOS et Linux. *(Windows)*
+- Un projet qui contient un lien symbolique ne s’ouvre que si Windows permet d’en créer, avec le mode développeur par exemple. *(Windows)*
+- Godot 4.8 s’arrête parfois pendant son démarrage ou un import, surtout quand plusieurs tournent à la fois. Son code de sortie est `0xc06d007f`, aussi avec `--version` seul, ou il signale une erreur de mémoire pendant l’import. Un mode peut donc échouer sans rapport avec le changement : lisez son journal, puis relancez-le. *(Windows)*
+- Dans les champs de Workbench, un accent tapé sans AltGr, comme **^** sur un clavier français, s’écrit tout de suite : **^** puis **e** donne « ^ê » ou « ^e », pas « ê ». L’éditeur de code n’a pas ce défaut, et un accent tapé avec AltGr se combine. *(Windows, accents)*
+- Un nouveau worktree compile tout : il ne reprend pas la compilation d’un autre. *(Windows)*

@@ -5,7 +5,7 @@ use super::places::{FilesMenu, favorite_target};
 use super::{Entry, Files, Kind, ProjectFileDrag, SceneFileDrag, hit_point};
 use crate::file_actions::{FolderDrag, folder_target};
 use crate::godot::{self, RowMargin, branches};
-use crate::{Workbench, theme};
+use crate::{Workbench, fit::Fit, theme};
 use gpui::{App, ClickEvent, Context, Entity, Image, MouseButton, Stateful, Window, div, img, prelude::*, px, rgb, uniform_list};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -191,6 +191,7 @@ impl Workbench {
                     None => (row == root && !filtered).then(|| self.files.root_open()),
                 },
                 entity: cx.entity(),
+                kind: self.verify.is_some().then_some("file"),
                 toggle: |this, folder| match folder {
                     FAVORITES => this.files.favorites.folded ^= true,
                     folder => this.files.toggle_folder(folder),
@@ -230,11 +231,18 @@ impl Workbench {
             .child(
                 line()
                     .children(self.files_arrows(px(24.), cx))
-                    .child(div().flex_1().min_w_0().h(theme::tall(28.)).px(px(8.)).flex().items_center().rounded(px(4.)).bg(rgb(palette.field)).child(div().min_w_0().truncate().child(path)))
+                    .child(
+                        div().id("files-path").flex_1().min_w_0().h(theme::tall(28.)).flex().items_center().rounded(px(4.)).bg(rgb(palette.field)).tooltip(theme::hint(path.clone()))
+                            // The empty sides give their place before the icon does.
+                            .child(div().w(px(8.)).min_w_0())
+                            .child(div().flex_1().min_w(px(16.)).child(Fit::new(path).or_cut_then_icon(theme::icon("Folder", palette.muted), px(16.))))
+                            .child(div().w(px(8.)).min_w_0()),
+                    )
                     .child(
                         button(crate::icons::FILE_PICTURES)
                             .id("files-large")
                             .relative()
+                            .children(self.point_of("files:large".into(), cx))
                             .children(self.verify.is_some().then(|| {
                                 let entity = cx.entity();
                                 hit_point(move |point, cx| {
@@ -258,7 +266,7 @@ impl Workbench {
     pub(super) fn click_file(&mut self, name: &str, kind: Kind, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         let modifiers = event.modifiers();
-        if modifiers.platform {
+        if crate::keys::command(modifiers) {
             return self.files.toggle(name);
         }
         if modifiers.shift {
@@ -294,6 +302,7 @@ impl Shown {
         let row = self.tree_row("files-root".into(), 0, chosen, theme::icon("Folder", FOLDER), "res://".into(), godot::row_text(chosen));
         let (left, right) = (self.entity.clone(), self.entity.clone());
         folder_target(row, PathBuf::new(), self.entity.clone())
+            .children(self.verify.then(|| godot::mark_point(&self.entity, "files:root".into())))
             .on_mouse_down(MouseButton::Right, move |event, _, cx| {
                 cx.stop_propagation();
                 right.update(cx, |this, cx| {
@@ -335,6 +344,7 @@ impl Shown {
         let (menu, point_name) = (name.clone(), format!("{FAVORITES}:{name}"));
         row.cursor_pointer()
             .tooltip(theme::hint(format!("res://{name}")))
+            .children(self.verify.then(|| godot::mark_point(&self.entity, format!("files:favorite:{name}"))))
             .on_mouse_down(MouseButton::Right, move |event, _, cx| {
                 cx.stop_propagation();
                 right.update(cx, |this, cx| {

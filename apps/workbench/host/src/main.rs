@@ -22,6 +22,7 @@ mod assets;
 mod collections;
 mod colors;
 mod design;
+mod fit;
 mod document;
 mod file_actions;
 mod files;
@@ -48,6 +49,7 @@ mod sprites;
 mod tile_set;
 mod tree_tools;
 mod inspector;
+mod keys;
 mod groups;
 mod handles;
 #[cfg(feature = "testing")]
@@ -73,6 +75,9 @@ mod signals;
 mod sketch;
 mod snapping;
 mod views;
+
+// What differs from one system to another.
+mod system;
 
 // After a crash.
 mod classes;
@@ -111,33 +116,25 @@ use document::{
 };
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
-    App, Bounds, Context, FocusHandle, MouseButton, NativeView, Pixels, Point, Window,
+    App, Bounds, Context, FocusHandle, MouseButton, Pixels, Point, Window,
     WindowBounds, WindowOptions, canvas, div, prelude::*, px, rgb, size, uniform_list,
 };
-use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
-use objc2_io_surface::IOSurface;
 use optics::{Property, PropertyValue};
 use serde::Deserialize;
 use shared::{Engine, Event};
+use system::Layer;
 use std::collections::HashSet;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use theme::control as button;
 use transform::{Axes, Component, Pose};
 
-#[link(name = "QuartzCore", kind = "framework")]
-unsafe extern "C" {}
-
-struct Layer(Retained<AnyObject>);
-// Core Animation layer contents are updated inside a transaction by the receiver thread.
-unsafe impl Send for Layer {}
 struct Images {
     generation: u64,
-    surfaces: Vec<Retained<IOSurface>>,
+    surfaces: Vec<shared::SharedImage>,
 }
 unsafe impl Send for Images {}
 
@@ -320,7 +317,7 @@ struct Workbench {
     key_equivalents: commands::KeyEquivalents,
     camera_view: Option<String>,
     document: Document,
-    native: NativeView,
+    native: system::View,
     layout: layout::Layout,
     workspace_controls: workspaces::WorkspaceControls,
     view: Bounds<Pixels>,

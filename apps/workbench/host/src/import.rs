@@ -3,12 +3,12 @@
 //! their own undo, until Réimporter: a separate Godot then imports the
 //! preview's copy, and only what it accepted goes to the project.
 
-use crate::files::hit_point;
 use crate::launch::Process;
 use crate::project::text::{self, Change};
 use crate::properties::{NodeProperty, flatten};
 use crate::external::{self, Stamps};
 use crate::{ReloadAction, Workbench, icons, layout::Panel, theme};
+use crate::system::PathText as _;
 use gpui::{Context, Div, MouseButton, ScrollHandle, div, prelude::*, px, rgb};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -262,7 +262,7 @@ fn mark(import: &str) -> Option<PathBuf> {
 
 impl Workbench {
     fn import_text(&self, file: &Path) -> Result<Option<String>, String> {
-        let failed = |error: io::Error| format!("Impossible de lire les réglages d’import de {}. {error}", file.display());
+        let failed = |error: io::Error| format!("Impossible de lire les réglages d’import de {}. {error}", file.slashed());
         // The preview imported the files that Godot never opened in the project.
         match read(&self.files.root().join(beside(file))).map_err(failed)? {
             Some(text) => Ok(Some(text)),
@@ -453,7 +453,7 @@ impl Workbench {
             return Err("Attendez la fin de l’opération en cours.".into());
         }
         let file = self.imports.file.clone().ok_or("Choisissez un fichier.")?;
-        let failed = |error: io::Error| format!("Impossible de réimporter {}. {error}", file.display());
+        let failed = |error: io::Error| format!("Impossible de réimporter {}. {error}", file.slashed());
         let source = self.files.absolute(&file).map_err(failed)?;
         let before = read(&self.files.root().join(beside(&file))).map_err(failed)?;
         let target = self.preview.join(beside(&file));
@@ -472,7 +472,7 @@ impl Workbench {
         command.current_dir(&self.preview).args(["--headless", "--import", "--path"]).arg(&self.preview);
         let process = Process::start(command, &self.output.stream).map_err(failed)?;
         let steps = self.imports.drafts.get(&file).map_or(0, |draft| draft.steps.len());
-        self.status = format!("Réimportation de {}…", file.display());
+        self.status = format!("Réimportation de {}…", file.slashed());
         self.imports.job = Some(Job { process, file, before, copy, steps, done: None, files });
         cx.spawn(async move |entity, cx| {
             loop {
@@ -513,7 +513,7 @@ impl Workbench {
     }
 
     fn finish_import(&mut self, job: &Job, success: bool) -> Result<(), String> {
-        let name = job.file.display();
+        let name = job.file.slashed();
         let target = self.preview.join(beside(&job.file));
         let imported = read(&target).ok().flatten().filter(|text| success && text::value(text, "remap/valid") != Some("false"));
         let Some(imported) = imported else {
@@ -568,17 +568,6 @@ impl Workbench {
     pub(crate) fn import_panel(&self, cx: &mut Context<Self>) -> Div {
         let imports = &self.imports;
         let idle = !imports.importing() && self.properties.pending_edit.is_none();
-        let point = |name: &str, cx: &mut Context<Self>| {
-            let name = format!("import:{name}");
-            let entity = cx.entity();
-            self.verify.is_some().then(|| {
-                hit_point(move |point, cx| {
-                    entity.update(cx, |this, _| {
-                        this.properties.verify_points.insert(name.clone(), point);
-                    });
-                })
-            })
-        };
         let draft = imports.draft();
         let history = theme::tool_group().children([false, true].map(|redo| {
             let enabled = idle && draft.is_some_and(|draft| if redo { !draft.undone.is_empty() } else { !draft.steps.is_empty() });
@@ -588,7 +577,7 @@ impl Workbench {
                 .size(theme::tall(24.))
                 .relative()
                 .tooltip(theme::hint(if redo { "Rétablir un réglage d’import" } else { "Annuler un réglage d’import" }))
-                .children(point(if redo { "redo" } else { "undo" }, cx))
+                .children(self.point_of(if redo { "import:redo" } else { "import:undo" }.into(), cx))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, _, cx| {
@@ -631,7 +620,7 @@ impl Workbench {
                         .h(theme::tall(20.))
                         .px_1()
                         .text_size(theme::text(11.))
-                        .children(point(preset, cx))
+                        .children(self.point_of(format!("import:{preset}"), cx))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| {
@@ -681,7 +670,7 @@ impl Workbench {
             let label = if imports.fresh { "Importer" } else { "Réimporter" };
             let button = if idle { theme::control(label, edited || imports.fresh) } else { theme::action(label, false) };
             div().flex().flex_none().p_1().border_t_1().border_color(rgb(theme::get().border)).child(
-                button.relative().w_full().justify_center().children(point("reimport", cx)).on_mouse_down(
+                button.relative().w_full().justify_center().children(self.point_of("import:reimport".into(), cx)).on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| {
                         window.focus(&this.focus, cx);

@@ -16,6 +16,7 @@ else
   unset WORKBENCH_HEADLESS WORKBENCH_DEMO_DIR
 fi
 editor=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+. "$editor/tools/system.sh"
 start= start_target=
 if [ "$#" -eq 0 ] || [ "$1" = --start ]; then
   start=1
@@ -70,22 +71,11 @@ cache=${WORKBENCH_CACHE:-"$editor/.build"}
 mkdir -p "$cache"
 cache=$(CDPATH= cd -- "$cache" && pwd -P)
 target=${CARGO_TARGET_DIR:-"$cache/target"}
-# A new worktree starts from the build of another one instead of compiling everything.
-seed() {
-  if [ -z "${CARGO_TARGET_DIR:-}" ] && [ ! -e "$1" ]; then
-    python3 -B "$editor/tools/seed_build.py" "$editor" "$1"
-  fi
-}
-seed "$target"
-mkdir -p "$target"
-target=$(CDPATH= cd -- "$target" && pwd -P)
 features=
 if [ -n "$testing" ]; then
   # The test build records GIFs and runs without a window. It contains GPUI's
   # code for tests: keep it apart from the build that users run.
   target="$target-demo"
-  seed "$target"
-  mkdir -p "$target"
   features="--features testing"
 fi
 case "$("$godot_app/Contents/MacOS/Godot" --version)" in
@@ -115,8 +105,9 @@ case "${WORKBENCH_STEP:-}" in
 prebuilt|import) ;;
 *)
   mkdir -p "$cache/build/host"
-  rsync -a "$editor/engine" "$editor/shared" "$cache/build/"
-  rsync -a "$editor/host/src" "$cache/build/host/"
+  # --delete: a file that left the repository must not compile here any more.
+  rsync -a --delete "$editor/engine" "$editor/shared" "$cache/build/"
+  rsync -a --delete "$editor/host/src" "$cache/build/host/"
   rsync -a --delete "$editor/host/icons/" "$cache/build/host/icons/"
   cp "$editor/Cargo.toml" "$editor/Cargo.lock" "$cache/build/"
   cp "$editor/host/Cargo.lock" "$cache/build/host/"
@@ -130,6 +121,12 @@ for crate in ("gdsyntax", "gdanalyzer", "gdtidy"):
     text = text.replace(f"@{crate.upper()}@", json.dumps(str((crates / crate).resolve())))
 manifest.write_text(text)
 PY
+  # A new worktree starts from the build of another one instead of compiling everything.
+  for seeded in "$cache/target" "$target"; do
+    if [ -z "${CARGO_TARGET_DIR:-}" ] && [ ! -e "$seeded/own-code" ]; then
+      python3 -B "$editor/tools/seed_build.py" "$editor" "$seeded" "$cache/build/Cargo.toml" "$cache/build/host/Cargo.toml"
+    fi
+  done
   [ "${WORKBENCH_STEP:-}" != sources ] || exit 0
   CARGO_TARGET_DIR="$target" cargo build --locked --release --manifest-path "$cache/build/Cargo.toml" -p engine
   CARGO_TARGET_DIR="$target" cargo build --locked --release --manifest-path "$cache/build/host/Cargo.toml" $features
@@ -137,10 +134,10 @@ PY
   cp "$editor/host/Info.plist" "$workbench/Contents/"
   cp "$editor/host/Workbench.icns" "$workbench/Contents/Resources/"
   rsync -a --delete --exclude=update-godot.sh "$editor/host/icons/" "$workbench/Contents/Resources/icons/"
-  if ! cmp -s "$target/release/gdsuite-workbench" "$executable"; then
+  if ! cmp -s "$target/release/gdsuite-workbench$exe" "$executable$exe"; then
     staged=$(mktemp "$workbench/Contents/MacOS/workbench.XXXXXX")
-    cp -p "$target/release/gdsuite-workbench" "$staged"
-    mv -f "$staged" "$executable"
+    cp -p "$target/release/gdsuite-workbench$exe" "$staged"
+    mv -f "$staged" "$executable$exe"
   fi
   ;;
 esac
@@ -161,14 +158,14 @@ if [ -n "$start" ]; then
   exec "$executable" --start "$@"
 fi
 mark() { [ -z "${WORKBENCH_TIMES:-}" ] || : > "$WORKBENCH_TIMES/$1"; }
-scratch=$(mktemp -d /private/tmp/swb.XXXXXX)
+scratch=$(mktemp -d "$temporary/swb.XXXXXX")
 if [ "${WORKBENCH_KEEP_PREVIEW:-}" = 1 ]; then
   printf 'Copie temporaire : %s\n' "$scratch"
 else
-  trap 'rm -rf "$scratch"' EXIT
+  trap 'remove "$scratch"' EXIT
 fi
 # What the kept import depends on, besides the project itself.
-key=$({ "$godot" --version; cat "$editor/open.sh" "$editor/preview_cache.py" "$editor/preview/"* "$target/release/libengine.dylib"; } | shasum | cut -d ' ' -f 1)
+key=$({ "$godot" --version; cat "$editor/open.sh" "$editor/preview_cache.py" "$editor/preview/"* "$target/release/$library"; } | shasum | cut -d ' ' -f 1)
 imports="$cache/imports"
 # The tests keep theirs apart, found by content: see preview_cache.py.
 [ -z "${WORKBENCH_IMPORT_BY_CONTENT:-}" ] || imports="$cache/imports-tests"
@@ -176,7 +173,7 @@ mark found
 import=$(python3 "$editor/preview_cache.py" copy "$project" "$scratch" "$imports" "$key")
 mkdir -p "$scratch/project/__workbench/bin"
 cp "$editor/preview/"* "$scratch/project/__workbench/"
-cp "$target/release/libengine.dylib" "$scratch/project/__workbench/bin/"
+cp "$target/release/$library" "$scratch/project/__workbench/bin/"
 mark copied
 if [ "$import" = ready ]; then
   printf 'Importation inchangée depuis la dernière ouverture.\n'
@@ -196,7 +193,7 @@ for folder, folders, files in os.walk(root):
         folders.clear()
         continue
     folders[:] = [name for name in folders if not name.startswith(".")]
-    found += [os.path.relpath(os.path.join(folder, name), root) for name in files if name.endswith(".gdextension")]
+    found += [os.path.relpath(os.path.join(folder, name), root).replace(os.sep, "/") for name in files if name.endswith(".gdextension")]
 os.makedirs(os.path.join(root, ".godot"), exist_ok=True)
 with open(os.path.join(root, ".godot", "extension_list.cfg"), "w") as extensions:
     extensions.writelines(f"res://{path}\n" for path in sorted(found))

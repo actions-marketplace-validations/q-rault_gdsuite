@@ -5,18 +5,19 @@
 use crate::commands::{Command, RunCommand};
 use crate::headless::Host;
 use crate::layout::Panel;
+use crate::verify::Round;
 use crate::*;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::os::unix::process::parent_id;
+use shared::net::{UnixListener, UnixStream};
+use crate::system::parent_id;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc as channel;
 use std::time::{Duration, Instant};
 
 pub(crate) const SCALE: f32 = 2.;
 /// How long Godot can take to answer one command.
-const ANSWER: Duration = Duration::from_secs(20);
+const ANSWER: u64 = 20;
 /// A session that nobody asks anything ends after this long, or after
 /// WORKBENCH_SESSION_IDLE seconds.
 const IDLE: Duration = Duration::from_secs(15 * 60);
@@ -40,7 +41,7 @@ pub(crate) fn run(mut host: Host<Workbench>, path: &str) -> ! {
     // The first start of Godot compiles its shaders.
     let started = Instant::now();
     while !(host.settle() && host.with(|this, _, _| this.loaded())) {
-        if !host.open() || started.elapsed() > Duration::from_secs(90) {
+        if !host.open() || started.elapsed() > crate::verify::patience(90) {
             println!("The scene did not show.");
             host.stop(1);
         }
@@ -112,7 +113,7 @@ pub(crate) fn ask(mut arguments: impl Iterator<Item = String>) {
 fn exchange(socket: &str, words: &[String]) -> std::io::Result<Value> {
     let mut stream = UnixStream::connect(socket)?;
     // More than one command can wait for its turn, and `layout` is many of them.
-    stream.set_read_timeout(Some(ANSWER * if words.first().is_some_and(|name| name == "layout") { 15 } else { 4 }))?;
+    stream.set_read_timeout(Some(crate::verify::patience(ANSWER) * if words.first().is_some_and(|name| name == "layout") { 15 } else { 4 }))?;
     writeln!(stream, "{}", json!(words))?;
     let mut answer = String::new();
     BufReader::new(stream).read_line(&mut answer)?;
@@ -151,28 +152,27 @@ impl Host<Workbench> {
         self.act(|window, cx| root.update(cx, |this, cx| read(this, window, cx)))
     }
 
-    /// Godot answers in order: once it answers a `ping`, it has answered all
-    /// that came before. Again, until an answer asks nothing more. Whether
-    /// that happened in time, with the window still open.
+    /// Once Godot answers a `turn`, it is done with all that came before. Again,
+    /// until an answer asks nothing more. Whether that happened in time, with the
+    /// window still open.
     pub(crate) fn settle(&mut self) -> bool {
-        let deadline = Instant::now() + ANSWER;
+        let deadline = Instant::now() + crate::verify::patience(ANSWER);
         loop {
             if !self.open() {
                 return false;
             }
-            let (messages, pongs) = self.with(|this, _, _| (this.test.messages, this.test.pongs));
-            let mut pinged: Option<Instant> = None;
+            let messages = self.with(|this, _, _| this.test.messages);
+            let mut round = Round::default();
             loop {
-                // Again now and then: a Godot that stopped lost the first one.
-                if pinged.is_none_or(|pinged| pinged.elapsed() > Duration::from_secs(1)) {
-                    pinged = Some(Instant::now());
-                    self.with(|this, _, _| _ = this.engine.send("ping"));
+                if round.asks(Instant::now()) {
+                    let turn = self.with(|this, _, _| this.ask_turn());
+                    round.turn = round.turn.or(turn);
                 }
                 self.pump();
                 if !self.open() || Instant::now() > deadline {
                     return false;
                 }
-                if self.with(|this, _, _| this.test.pongs > pongs && this.settled()) {
+                if self.with(|this, _, _| round.ends(this.test.turned) && this.settled()) {
                     break;
                 }
             }

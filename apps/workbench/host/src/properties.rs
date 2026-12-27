@@ -2,10 +2,12 @@
 //! the selected node, grouped by class. Godot converts and checks each new
 //! value and answers with the scene line before and after the edit.
 
+use crate::fit::Fit;
 use crate::inspector::{InputTarget, NumberInput};
 use crate::{audio, export, import};
 use crate::project::{PREFIX, SETTINGS};
 use crate::{Workbench, theme};
+use crate::system::PathText as _;
 use gpui::{Context, Div, MouseButton, Pixels, Point, div, prelude::*, px, rgb};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
@@ -270,7 +272,7 @@ fn default_resource_file(scene: &str, class: &str) -> String {
         name.push(character.to_ascii_lowercase());
         previous = Some(character);
     }
-    let folder = std::path::Path::new(scene).parent().map(|folder| folder.to_string_lossy().into_owned()).unwrap_or_default();
+    let folder = std::path::Path::new(scene).parent().map(|folder| folder.slashed()).unwrap_or_default();
     if folder.is_empty() { format!("{name}.tres") } else { format!("{folder}/{name}.tres") }
 }
 
@@ -767,7 +769,15 @@ impl Workbench {
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .children(self.property_point(format!("group:{name}"), cx))
                         .child(theme::fold_arrow(open))
-                        .child(name.clone())
+                        .child(
+                            div()
+                                .id("name")
+                                .relative()
+                                .min_w_0()
+                                .children(self.property_point(format!("name:group:{name}"), cx))
+                                .tooltip(theme::hint(name.clone()))
+                                .child(div().truncate().child(name.clone())),
+                        )
                         .child(
                             div()
                                 .ml_auto()
@@ -1033,7 +1043,7 @@ impl Workbench {
             let name = name.clone();
             widget.drag_over::<crate::files::SceneFileDrag>(|style, _, _, _| style.bg(rgb(theme::get().selected)).rounded(crate::theme::small())).on_drop(cx.listener(
                 move |this, drag: &crate::files::SceneFileDrag, _, cx| {
-                    if let Err(error) = this.set_resource_file(&name, Some(format!("res://{}", drag.0.display()))) {
+                    if let Err(error) = this.set_resource_file(&name, Some(format!("res://{}", drag.0.slashed()))) {
                         this.status = error;
                     }
                     cx.notify();
@@ -1330,15 +1340,18 @@ impl Workbench {
                 // They take more lines before a number is cut.
                 .min_w(px(number_room(property).max(if property.components().len() == 4 { 46. } else { 36. })))
             })),
-            _ => div()
-                .relative()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(theme::field().1))
-                .text_color(rgb(if property.droppable { theme::get().muted } else { theme::get().disabled }))
-                .children(self.property_point(format!("prop:{name}"), cx))
-                .child(property.display()),
+            _ => {
+                let text = property.display();
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_size(px(theme::field().1))
+                    .text_color(rgb(if property.droppable { theme::get().muted } else { theme::get().disabled }))
+                    .children(self.property_point(format!("prop:{name}"), cx))
+                    .child(div().id(format!("text-{name}")).tooltip(theme::hint(text.clone())).child(Fit::new(text).or_cut()))
+            }
         }
     }
 

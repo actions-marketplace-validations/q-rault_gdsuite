@@ -13,6 +13,7 @@ pub mod scene_names;
 pub mod shader_highlight;
 pub(crate) mod godot_panel;
 mod single;
+use crate::system::PathText as _;
 pub(crate) use single::is_text;
 mod tabs;
 mod worker;
@@ -74,7 +75,7 @@ pub struct OpenScript {
 
 impl OpenScript {
     fn new(path: PathBuf, root: &Path, text: String) -> Self {
-        let resource = path.strip_prefix(root).map_or_else(|_| path.display().to_string(), |relative| format!("res://{}", relative.display()));
+        let resource = path.strip_prefix(root).map_or_else(|_| path.slashed(), |relative| format!("res://{}", relative.slashed()));
         Self {
             resource,
             buffer: Buffer::new(&text),
@@ -292,7 +293,7 @@ impl Workbench {
 
     /// Opens a file in its editor, without showing the panel. False when it cannot.
     fn load_script(&mut self, path: &Path) -> bool {
-        let path = match path.canonicalize() {
+        let path = match path.real() {
             Ok(path) => path,
             Err(error) => {
                 self.status = format!("Impossible d’ouvrir le script. {error}");
@@ -303,7 +304,7 @@ impl Workbench {
         if self.show_open_script(&path) {
             return true;
         }
-        let resource = path.strip_prefix(self.files.root()).ok().map(|relative| format!("res://{}", relative.display()));
+        let resource = path.strip_prefix(self.files.root()).ok().map(|relative| format!("res://{}", relative.slashed()));
         if let Some(resource) = &resource {
             if self.signal_script_pending(resource) {
                 self.status = "Attendez que la connexion soit appliquée.".into();
@@ -346,7 +347,7 @@ impl Workbench {
             let target = crate::relocate::target(changes, &relative);
             if let Some(target) = &target {
                 open.path = root.join(target);
-                open.resource = format!("res://{}", target.display());
+                open.resource = format!("res://{}", target.slashed());
             }
             if target.is_none() && !linked.contains(&relative) {
                 continue;
@@ -405,7 +406,7 @@ impl Workbench {
             return;
         }
         self.files.refresh();
-        let resource = format!("res://{}", relative.display());
+        let resource = format!("res://{}", relative.slashed());
         if let Err(error) = self.set_node_resource_file(&path, "script", Some(resource)) {
             self.status = error;
             return;
@@ -669,6 +670,11 @@ impl Workbench {
         if key.key == "escape" {
             self.script.asked = None;
         }
+        // Outside macOS, gpui-component only has Ctrl+Y.
+        if !crate::keys::MAC && self.script.editing && key.key == "z" && m.platform && m.shift {
+            self.script_undo(true, window, cx);
+            return true;
+        }
         // gpui-component edits the text; the Workbench keeps its own commands.
         self.script.editing && match (key.key.as_str(), m.platform, m.control) {
             ("left", true, _) if m.control || m.alt => self.script_edit_key(key, window, cx),
@@ -813,6 +819,7 @@ impl Workbench {
         let popup = if self.script.shaders == shaders { self.completion_popup(open, cx) } else { None };
         let scale = if theme::godot() { self.script.ui_of(shaders).scale() } else { 1. };
         div().relative().flex_1().min_h_0().overflow_hidden()
+                    .children(self.point_of(format!("{}:code", if shaders { "shader" } else { "script" }), cx))
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
                         this.script.editing = true;
                         let gutter = this.script.open.as_ref().and_then(|open| {
@@ -823,7 +830,7 @@ impl Workbench {
                         });
                         if let Some(row) = gutter {
                             this.toggle_breakpoint_at(Some(row));
-                        } else if event.modifiers.platform && event.click_count == 1
+                        } else if crate::keys::command(event.modifiers) && event.click_count == 1
                             && let Some(open) = this.script.open.as_mut()
                             && let Some(component) = &open.component
                             && let Some(hit) = component.state.read(cx).hit_test(event.position)
@@ -886,6 +893,8 @@ impl Workbench {
                 .children(completion.items.iter().enumerate().skip(first).take(rows).map(|(index, item)| {
                     div()
                         .id(("completion", index))
+                        .relative()
+                        .children(self.point_of(format!("completion:{index}"), cx))
                         .h(px(LINE))
                         .px_1()
                         .flex()
@@ -911,6 +920,8 @@ impl Workbench {
                 .text_color(rgba(diagnostic.severity.color()))
                 .cursor_pointer()
                 .child(format!("Ligne {} ({}) : {}", line + 1, column, diagnostic.message))
+                .relative()
+                .children(self.point_of("script:diagnostic".into(), cx))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.go_to_diagnostic(line, column);
                     cx.notify();
@@ -1020,7 +1031,7 @@ impl Workbench {
         (1..)
             .map(|count| folder.join(if count == 1 { format!("{stem}.gdshader") } else { format!("{stem}_{count}.gdshader") }))
             .find(|relative| self.files.new_file(relative).is_ok())
-            .map_or_else(String::new, |relative| relative.display().to_string())
+            .map_or_else(String::new, |relative| relative.slashed())
     }
 
     /// Opens a file of the project given by its res:// path.

@@ -7,7 +7,7 @@ use crate::commands::Command;
 use crate::{Workbench, test_key};
 use gpui::{App, WeakEntity, Window};
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 const COPY: &str = "ExtraFloor1Copy";
 const STAGE: &str = "stage/stage.tscn";
@@ -164,11 +164,11 @@ impl Test<'_> {
                 for _ in 0..2 {
                     self.window.draw(self.cx).clear(self.cx);
                 }
-                self.with(|this| assert!(this.view.size.width > gpui::px(0.) && crate::dimmed::is_dimmed(&this.layer), "the dialog shows over the 3D view"));
+                self.with(|this| assert!(this.view.size.width > gpui::px(0.) && crate::system::is_dimmed(&this.layer), "the dialog shows over the 3D view"));
                 self.banner("external-reload");
                 // The view is whole again with the next frame.
                 self.window.draw(self.cx).clear(self.cx);
-                self.with(|this| assert!(!crate::dimmed::is_dimmed(&this.layer)));
+                self.with(|this| assert!(!crate::system::is_dimmed(&this.layer)));
             }
             22 => {
                 self.with(|this| assert!(this.status.contains("n’a pas été rechargée"), "{}", this.status));
@@ -230,7 +230,7 @@ pub(crate) fn verify(entity: &WeakEntity<Workbench>, window: &mut Window, cx: &m
                 cx.update(|window, cx| {
                     let waiting = entity
                         .update(cx, |this, _| {
-                            assert!(start.elapsed() < Duration::from_secs(80), "external step {step}: {}", this.status);
+                            assert!(start.elapsed() < crate::verify::patience(80), "external step {step}: {}", this.status);
                             let unconfirmed = selected_for(step).is_some_and(|node| *this.selected_paths != [node]);
                             unconfirmed || this.busy() || this.properties.pending.is_some() || this.external.running() && this.external.asked.is_none()
                         })

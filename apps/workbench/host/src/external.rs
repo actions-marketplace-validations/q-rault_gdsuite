@@ -7,8 +7,8 @@
 use crate::messages::Update;
 use crate::process_import::import_copy;
 use crate::*;
+use crate::system::PathText as _;
 use std::collections::BTreeMap;
-use std::os::unix::fs::MetadataExt;
 use std::time::Duration;
 
 const POLL: Duration = Duration::from_millis(100);
@@ -38,7 +38,8 @@ pub(crate) fn stamps(root: &Path) -> Stamps {
             if data.is_dir() {
                 folders.push(folder.join(name));
             } else if data.is_file() {
-                found.insert(folder.join(name), (data.len(), data.mtime(), data.mtime_nsec(), data.ctime()));
+                let (seconds, nanoseconds, entry) = crate::system::changed(&data);
+                found.insert(folder.join(name), (data.len(), seconds, nanoseconds, entry));
             }
         }
     }
@@ -60,7 +61,10 @@ struct Changes {
 fn changes(root: &Path, preview: &Path, seen: Option<&Stamps>, now: &Stamps) -> Changes {
     let mut changes = Changes::default();
     // The first look only has files written since the copy was made.
-    let copied = fs::metadata(preview).map_or(i64::MAX, |data| data.mtime().min(data.ctime()));
+    let copied = fs::metadata(preview).map_or(i64::MAX, |data| {
+        let (seconds, _, entry) = crate::system::changed(&data);
+        seconds.min(entry)
+    });
     for (path, stamp) in now {
         let known = seen.map(|seen| seen.get(path));
         let moved = match known {
@@ -382,7 +386,7 @@ impl Workbench {
             let ids: Vec<_> = changes
                 .written
                 .iter()
-                .filter_map(|path| Some((relocate::uid(&from, path).or_else(|| relocate::uid(&to, path))?, format!("res://{}", path.display()))))
+                .filter_map(|path| Some((relocate::uid(&from, path).or_else(|| relocate::uid(&to, path))?, format!("res://{}", path.slashed()))))
                 .collect();
             (changes, imported, ids)
         });
@@ -443,7 +447,7 @@ impl Workbench {
 
     /// The files an import added to the project: their list, their uids and who holds them.
     pub(crate) fn follow_brought(&mut self, files: &[PathBuf]) {
-        let ids: Vec<_> = files.iter().filter_map(|file| Some((relocate::uid(self.files.root(), file)?, format!("res://{}", file.display())))).collect();
+        let ids: Vec<_> = files.iter().filter_map(|file| Some((relocate::uid(self.files.root(), file)?, format!("res://{}", file.slashed())))).collect();
         for (uid, path) in &ids {
             self.revival.register(uid, path);
         }
@@ -459,7 +463,7 @@ impl Workbench {
     }
 
     pub(crate) fn tell_changed(&mut self, paths: &[PathBuf], ids: &[(String, String)]) {
-        let paths: Vec<_> = paths.iter().map(|path| format!("res://{}", path.display())).collect();
+        let paths: Vec<_> = paths.iter().map(|path| format!("res://{}", path.slashed())).collect();
         let ids: Vec<_> = ids.iter().map(|(uid, path)| serde_json::json!({ "uid": uid, "path": path })).collect();
         self.send(&format!("changed_files {}", serde_json::json!({ "paths": paths, "ids": ids })));
     }

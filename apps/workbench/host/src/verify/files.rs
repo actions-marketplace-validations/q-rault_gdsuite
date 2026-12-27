@@ -5,9 +5,10 @@
 use super::materials::Test;
 use crate::commands::Command;
 use crate::{TestInput, Workbench, run_test_input, test_key, test_text};
+use crate::system::PathText as _;
 use gpui::{App, WeakEntity, Window};
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 impl Test<'_> {
     fn redraw_files(&mut self) {
@@ -61,7 +62,7 @@ impl Test<'_> {
     }
 
     fn chosen(&mut self) -> Vec<String> {
-        self.with(|this| this.files.chosen().iter().map(|path| path.display().to_string()).collect())
+        self.with(|this| this.files.chosen().iter().map(|path| path.slashed()).collect())
     }
 
     /// Whether the two files of the test are in `res://`, with their links.
@@ -181,7 +182,7 @@ impl Test<'_> {
                 self.press_file("tile_material.tres");
                 self.click_with("tiles_rough.webp", gpui::Modifiers::shift());
                 assert_eq!(self.chosen(), ["stage/tile_material.tres", "stage/tiles.tres", "stage/tiles_rough.webp"]);
-                self.click_with("tiles.tres", gpui::Modifiers::command());
+                self.click_with("tiles.tres", crate::keys::COMMAND);
                 assert_eq!(self.chosen(), ["stage/tile_material.tres", "stage/tiles_rough.webp"]);
             }
             7 => {
@@ -225,7 +226,7 @@ impl Test<'_> {
                     this.files.refresh();
                 });
                 self.press_file("note_a.json");
-                self.click_with("note_b.json", gpui::Modifiers::command());
+                self.click_with("note_b.json", crate::keys::COMMAND);
                 self.choose_file("note_a.json", Command::DeleteFile);
                 assert_eq!(self.chosen().len(), 2, "a right click keeps the choice");
                 self.press_file("delete:yes");
@@ -250,7 +251,7 @@ pub(crate) fn verify(entity: &WeakEntity<Workbench>, window: &mut Window, cx: &m
                 cx.update(|window, cx| {
                     let waiting = entity
                         .update(cx, |this, _| {
-                            assert!(start.elapsed() < Duration::from_secs(40), "files step {step}: {}", this.status);
+                            assert!(start.elapsed() < crate::verify::patience(40), "files step {step}: {}", this.status);
                             this.busy() || this.properties.pending.is_some() || this.previews.waiting()
                         })
                         .unwrap();

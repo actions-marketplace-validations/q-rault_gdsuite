@@ -5,6 +5,7 @@
 
 use crate::commands::Command;
 use crate::{TOOLBAR, Workbench, theme};
+use crate::system::PathText as _;
 use std::path::Path;
 use gpui::{Context, MouseButton, Window, div, prelude::*, px, rgb};
 
@@ -120,42 +121,25 @@ pub fn matches(query: &str) -> Vec<Command> {
     found.into_iter().map(|(_, _, command)| command).collect()
 }
 
-/// A gpui keystroke as macOS writes it, for example ⌘⇧Z.
-pub fn display(keys: &str) -> String {
-    let mut text = String::new();
-    let mut parts: Vec<&str> = keys.split('-').collect();
-    let key = parts.pop().unwrap_or_default();
-    for modifier in parts {
-        text.push_str(match modifier {
-            "cmd" => "⌘",
-            "shift" => "⇧",
-            "alt" => "⌥",
-            "ctrl" => "⌃",
-            other => other,
-        });
-    }
-    match key {
-        "backspace" => text.push('⌫'),
-        "delete" => text.push('⌦'),
-        "enter" => text.push('↩'),
-        "escape" => text.push_str("Échap"),
-        "tab" => text.push('⇥'),
-        "up" => text.push('↑'),
-        "down" => text.push('↓'),
-        "pageup" => text.push('⇞'),
-        "pagedown" => text.push('⇟'),
-        _ => text.push_str(&key.to_uppercase()),
-    }
-    text
-}
+/// The keys of the search of commands, then of files: whole, then shorter for a narrow bar.
+const HELP: [[&str; 3]; 2] = [
+    ["Rechercher une commande · Entrée pour lancer · ← → pour choisir · Échap pour fermer", "Entrée pour lancer · Échap pour fermer", "Échap pour fermer"],
+    ["Ouvrir un fichier · Entrée pour ouvrir · ← → pour choisir · Échap pour fermer", "Entrée pour ouvrir · Échap pour fermer", "Échap pour fermer"],
+];
 
 impl Workbench {
+    /// The shorter forms of the search's help, while the status bar shows it.
+    pub(crate) fn search_help(&self) -> Option<[&'static str; 2]> {
+        self.command_search.as_ref()?;
+        HELP.iter().find(|help| self.status == help[0]).map(|help| [help[1], help[2]])
+    }
+
     pub(super) fn open_command_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.rename_input = None;
         self.number_input = None;
         self.add_palette = false;
         self.command_search = Some(CommandSearch::default());
-        self.status = "Rechercher une commande · Entrée pour lancer · ← → pour choisir · Échap pour fermer".into();
+        self.status = HELP[0][0].into();
         window.focus(&self.focus, cx);
     }
 
@@ -167,9 +151,9 @@ impl Workbench {
             _ => FILES,
         };
         self.open_command_search(window, cx);
-        let files = crate::find_files::files(self.files.root(), "", kinds).iter().map(|file| file.to_string_lossy().into_owned()).collect();
+        let files = crate::find_files::files(self.files.root(), "", kinds).iter().map(|file| file.slashed()).collect();
         self.command_search = Some(CommandSearch { files: Some(files), ..Default::default() });
-        self.status = "Ouvrir un fichier · Entrée pour ouvrir · ← → pour choisir · Échap pour fermer".into();
+        self.status = HELP[1][0].into();
     }
 
     fn take_found(&mut self, found: Found, window: &mut Window, cx: &mut Context<Self>) {
@@ -238,7 +222,7 @@ impl Workbench {
                 search.query.pop();
                 search.selected = 0;
             }
-            "v" if key.modifiers.platform => {
+            "v" if crate::keys::command(key.modifiers) => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                     search.query.push_str(text.trim());
                     search.selected = 0;
@@ -274,6 +258,8 @@ impl Workbench {
             theme::control(label, index == search.selected)
                 .flex_none()
                 .gap_2()
+                .relative()
+                .children(self.point_of(format!("search:result:{index}"), cx))
                 .children(shortcut.map(|shortcut| {
                     div().text_size(theme::text(11.)).text_color(rgb(palette.muted)).child(shortcut)
                 }))
@@ -352,14 +338,5 @@ mod tests {
         assert_eq!(matching_files("epee", &files), ["stage/Épée.tscn"]);
         assert_eq!(matching_files("", &files).len(), 5);
         assert!(matching_files("zzz", &files).is_empty());
-    }
-
-    #[test]
-    fn writes_shortcuts_as_macos_does() {
-        assert_eq!(display("cmd-shift-z"), "⌘⇧Z");
-        assert_eq!(display("backspace"), "⌫");
-        assert_eq!(display("f3"), "F3");
-        assert_eq!(display("shift-a"), "⇧A");
-        assert_eq!(display("cmd-shift-down"), "⌘⇧↓");
     }
 }

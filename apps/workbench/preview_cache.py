@@ -19,7 +19,6 @@ named after KEY and the content of the files, not after where the project is:
 each test opens a new copy of the same files.
 """
 from contextlib import contextmanager
-import fcntl
 import hashlib
 import json
 import os
@@ -30,6 +29,12 @@ import stat
 import subprocess
 import sys
 import tempfile
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+    import msvcrt
 
 KEPT = 12
 BY_CONTENT = bool(os.environ.get("WORKBENCH_IMPORT_BY_CONTENT"))
@@ -64,7 +69,7 @@ def signatures(root):
         for name in files:
             if name == ".DS_Store":
                 continue
-            path = os.path.normpath(os.path.join(relative, name))
+            path = Path(relative, name).as_posix()
             try:
                 info = os.lstat(os.path.join(folder, name))
             except FileNotFoundError:
@@ -108,8 +113,18 @@ def needs_import(before, after, identities, project):
 
 
 def clone(*sources, target):
+    if sys.platform == "win32":
+        for source in map(Path, sources):
+            to = target / source.name if target.is_dir() else target
+            if source.is_dir():
+                shutil.copytree(source, to, symlinks=True)
+            else:
+                shutil.copy2(source, to, follow_symlinks=False)
+        return
     # -c clones on APFS: no data is copied. -p keeps the dates Godot compares.
-    subprocess.run(["cp", "-cRp", *sources, target], check=True)
+    # GNU's own word for a clone falls back to a copy.
+    how = ["-cRp"] if sys.platform == "darwin" else ["--reflink=auto", "-Rp"]
+    subprocess.run(["cp", *how, *sources, target], check=True)
 
 
 def copy_project(project, target):
@@ -127,7 +142,7 @@ def copy_project(project, target):
         for name in folders + files:
             path = os.path.join(folder, name)
             info = os.lstat(path)
-            if info.st_flags & stat.UF_IMMUTABLE:
+            if getattr(info, "st_flags", 0) & stat.UF_IMMUTABLE:
                 # A file locked in the Finder: the copy must stay writable.
                 os.chflags(path, info.st_flags & ~stat.UF_IMMUTABLE, follow_symlinks=False)
             if stat.S_ISLNK(info.st_mode) and leaves(target, path):
@@ -145,7 +160,16 @@ def leaves(root, link):
 def locked(root):
     root.mkdir(parents=True, exist_ok=True)
     with (root / "lock").open("w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        if fcntl:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        else:
+            # Ends with the file, as the other one.
+            while True:
+                try:
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+                    break
+                except OSError:
+                    continue
         yield
 
 
@@ -158,10 +182,23 @@ def entry_of(root, project, key=None, files=None):
     return root / hashlib.sha1(name).hexdigest()[:20]
 
 
+def dates(entry):
+    """The size and the date of each file of an entry: nothing writes them once it is kept."""
+    found = {}
+    for folder, _, files in os.walk(entry):
+        for name in files:
+            path = os.path.join(folder, name)
+            info = os.lstat(path)
+            found[os.path.relpath(path, entry)] = [info.st_size, info.st_mtime_ns]
+    found.pop("state.json", None)
+    return found
+
+
 def read_entry(entry, key):
+    """What an entry holds, or None when it has another KEY or a damaged file."""
     try:
         state = json.loads((entry / "state.json").read_text())
-        return state if state["key"] == key else None
+        return state if state["key"] == key and state["dates"] == dates(entry) else None
     except (OSError, ValueError, KeyError):
         return None
 
@@ -223,7 +260,7 @@ def save(project, scratch, root, key):
                 for path in files
                 if suffix(path) in SOURCES and (target / path).is_file()
             }
-            state = {"key": key, "project": str(project), "files": files, "identities": identities, "generated": generated}
+            state = {"key": key, "project": str(project), "files": files, "identities": identities, "generated": generated, "dates": dates(draft)}
             (draft / "state.json").write_text(json.dumps(state))
             entry = root / (scratch / "entry").read_text()
             shutil.rmtree(entry, ignore_errors=True)

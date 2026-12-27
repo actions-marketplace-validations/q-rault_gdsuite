@@ -2,9 +2,10 @@
 //! one, and creating one. Opening a project starts `open.sh` in a process of
 //! its own; this window shows its progress, then closes.
 
-use crate::files::hit_point;
+use crate::workspaces::hit_box;
 use crate::projects::{self, NewProject, Project, Renderer, Root, home, short};
 use crate::{demo, icons, layout, script, tabs, theme, verify, workspaces};
+use crate::system::PathText as _;
 use gpui::{
     App, Bounds, Context, Div, Entity, FocusHandle, KeyBinding, Menu, MenuItem, MouseButton, Pixels, Point, Render,
     SharedString, Stateful, Subscription, Window, WindowBounds, WindowOptions, div, img, prelude::*, px, rgb, size,
@@ -36,7 +37,7 @@ pub fn print_scene(project: Option<OsString>) {
     let project = PathBuf::from(project.expect("launch with open.sh"));
     let last = tabs::last_scene(session_path().as_deref(), &project);
     match projects::scene_to_open(&project, last.as_deref()) {
-        Some(scene) => println!("{}", scene.display()),
+        Some(scene) => println!("{}", scene.slashed()),
         None => std::process::exit(3),
     }
 }
@@ -52,7 +53,7 @@ pub(crate) enum Screen {
 /// `open.sh`, for the same build as this one: a normal launch ignores what tests set.
 pub fn open_script() -> std::io::Result<Command> {
     let script = std::env::var_os("WORKBENCH_OPEN_SCRIPT").ok_or_else(|| std::io::Error::other("Lancez l’éditeur avec open.sh."))?;
-    let mut command = Command::new(script);
+    let mut command = crate::system::script(script.as_ref());
     command.args(cfg!(feature = "testing").then_some("--test"));
     Ok(command)
 }
@@ -142,11 +143,12 @@ fn prepare(cx: &mut App) {
     colors.foreground = rgb(theme::get().text).into();
     colors.muted_foreground = rgb(theme::get().disabled).into();
     let typing = format!("{CONTEXT} > Input");
+    let key = |mac, other| if crate::keys::MAC { mac } else { other };
     cx.bind_keys([
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-w", Quit, None),
-        KeyBinding::new("cmd-n", New, None),
-        KeyBinding::new("cmd-o", Open, None),
+        KeyBinding::new(key("cmd-q", "ctrl-q"), Quit, None),
+        KeyBinding::new(key("cmd-w", "ctrl-w"), Quit, None),
+        KeyBinding::new(key("cmd-n", "ctrl-n"), New, None),
+        KeyBinding::new(key("cmd-o", "ctrl-o"), Open, None),
         KeyBinding::new("up", Previous, Some(&typing)),
         KeyBinding::new("down", Next, Some(&typing)),
         KeyBinding::new("escape", Back, Some(&typing)),
@@ -157,7 +159,7 @@ fn prepare(cx: &mut App) {
 impl Start {
     fn new(target: Option<OsString>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let opened = tabs::opened_projects(session_path().as_deref());
-        let godot = home().map(|home| home.join("Library/Application Support/Godot/projects.cfg"));
+        let godot = home().map(|home| crate::system::godot_projects(&home));
         let projects = projects::recent(&opened, godot.as_deref());
         // New projects go next to the last one.
         let parent = projects
@@ -261,7 +263,7 @@ impl Start {
     }
 
     pub(crate) fn open_project(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let folder = match folder.canonicalize() {
+        let folder = match folder.real() {
             Ok(folder) if folder.join("project.godot").is_file() => folder,
             _ => {
                 self.error = format!("Aucun projet Godot dans {}.", short(&folder));
@@ -451,7 +453,7 @@ impl Start {
 }
 
 fn log_file() -> std::io::Result<(PathBuf, std::fs::File)> {
-    let folder = home().ok_or_else(|| std::io::Error::other("HOME manque."))?.join("Library/Logs/GDSuite Workbench");
+    let folder = crate::system::logs(&home().ok_or_else(|| std::io::Error::other("HOME manque."))?);
     std::fs::create_dir_all(&folder)?;
     // Only the user can read it, as with the launcher's own logs.
     let file = tempfile::Builder::new().prefix("launch.").suffix(".log").tempfile_in(folder)?;
@@ -503,9 +505,9 @@ impl Start {
         element
             .relative()
             .id(name.clone())
-            .child(hit_point(move |at, cx| {
-                let _ = entity.update(cx, |this, _| this.points.insert(name.clone(), at));
-            }))
+            .children(verifying().then(|| hit_box(move |hitbox, cx| {
+                let _ = entity.update(cx, |this, _| this.points.insert(name.clone(), hitbox.bounds.center()));
+            })))
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
                 // The window would take the keys from the field that the action focuses.
                 window.prevent_default();

@@ -2,6 +2,9 @@
 # Usage: platformer.sh /path/to/godot-demo-projects/3d/platformer [gizmos|snapping|global|planes|global-planes|selection|group|box|duplicate|rename|reparent|delete|create|optics|animation|keys|values|tracks|clips|player|bezier|curves|properties|resources|instances|inherited|tabs|level|collections|assets|editable|views|modal|modal-group|profiles|script|signals|launch|canvas|canvas-edit|resize|follow|file-places|presets|docking|new-scene|placing|shader|shader-editor|script-editor|audio|shader-mobile|shader-compatibility|previews|materials|sliders|cells|cells-edit|tileset|sprites|region|particles|tree|compare|batch|interface|grid|calls|project|start|files|import|model|debugger|export|reopen|crash|external|late|scripts|daily|classes|magnet|perspective|layers|groups|handles|daylight|comfort|godot-create|godot-duplicate|godot-rename|godot-reparent|godot-delete|godot-signals|godot-properties|godot-resources|godot-instances|godot-inherited|godot-editable|godot-materials|godot-import|godot-daily|godot-animation|godot-keys|godot-tracks|godot-clips|godot-curves|godot-cells|godot-cells-edit|godot-tileset|godot-sprites|godot-region|godot-particles|godot-tree|godot-compare|godot-batch|godot-calls|godot-project|godot-debugger|godot-export|godot-external]
 set -eu
 tests=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+editor=$(dirname -- "$tests")
+. "$editor/tools/system.sh"
+tests="$editor/tests"
 source_project=$(CDPATH= cd -- "$1" && pwd -P)
 mode=${2:-inspector}
 case "$mode" in
@@ -133,7 +136,13 @@ else
 fi
 # The end of a part of the mode, for the times that check.sh reports.
 mark() { [ -z "${WORKBENCH_TIMES:-}" ] || : > "$WORKBENCH_TIMES/$1"; }
-tmp=$(mktemp -d /private/tmp/swb-test.XXXXXX)
+# The only way for a mode to pass: check.sh fails one that ends without this line. With the
+# trap below, macOS's sh says 0 for a script that an unset variable or a syntax error stopped.
+passed() {
+  echo "MODE PASSED"
+  exit 0
+}
+tmp=$(mktemp -d "$temporary/swb-test.XXXXXX")
 # Godot imports the project the mode left, for its own checks. `started` is what the
 # mode began with: its import is kept between modes. See tools/check_import.py.
 # `scratch` for the modes that read what the import says of every file.
@@ -145,7 +154,7 @@ import_project() {
   fi
 }
 # An editor that fails leaves the game it launched: it runs on this folder only.
-trap 'pkill -9 -f -- "--path $tmp/project" || true; rm -rf "$tmp"' EXIT
+trap 'pkill -9 -f -- "--path $tmp/project" || true; remove "$tmp"' EXIT
 # The editor's own output; check.sh keeps it next to its summary.
 log=${WORKBENCH_LOG:-"$tmp/workbench.log"}
 rsync -a --exclude=.godot --exclude=.git "$source_project/" "$tmp/project/"
@@ -156,10 +165,11 @@ import re
 import sys
 path, method = Path(sys.argv[1]), sys.argv[2]
 text = re.sub(r'^renderer/rendering_method(?:\.[^=]+)?=.*\n', '', path.read_text(), flags=re.M)
-# The mobile feature is not active on macOS, even for the Mobile renderer.
+# The mobile feature is not active on a computer, even for the Mobile renderer.
+system = {'darwin': 'macos', 'win32': 'windows'}.get(sys.platform, 'linux')
 settings = f'renderer/rendering_method="{method}"\nrenderer/rendering_method.mobile="forward_plus"\n'
 if method == "mobile":
-    settings = 'renderer/rendering_method="forward_plus"\nrenderer/rendering_method.macos="mobile"\nrenderer/rendering_method.mobile="gl_compatibility"\n'
+    settings = f'renderer/rendering_method="forward_plus"\nrenderer/rendering_method.{system}="mobile"\nrenderer/rendering_method.mobile="gl_compatibility"\n'
 path.write_text(text.replace('[rendering]\n', '[rendering]\n' + settings))
 PY_RENDERER
 fi
@@ -1809,21 +1819,21 @@ if [ "$mode" = start ]; then
   [ "${WORKBENCH_STEP:-}" = prebuilt ] || WORKBENCH_STEP=build "$tests/../open.sh" $test_build "$tmp/project" "$scene" > "$log" 2>&1 || { cat "$log"; exit 1; }
   # A home of its own: the test never lists nor shows the user's projects.
   GODOT_APP=${GODOT_APP:-"$HOME/Projects/godot-builds/4.8/Godot.app"}
-  HOME="$tmp/home" WORKBENCH_STEP=prebuilt WORKBENCH_START_VERIFY=1 WORKBENCH_SESSION="$tmp/sessions.json"
-  export GODOT_APP HOME WORKBENCH_STEP WORKBENCH_START_VERIFY WORKBENCH_SESSION
+  HOME="$tmp/home" APPDATA="$tmp/home/AppData/Roaming" LOCALAPPDATA="$tmp/home/AppData/Local" WORKBENCH_STEP=prebuilt WORKBENCH_START_VERIFY=1 WORKBENCH_SESSION="$tmp/sessions.json"
+  export GODOT_APP HOME APPDATA LOCALAPPDATA WORKBENCH_STEP WORKBENCH_START_VERIFY WORKBENCH_SESSION
   games="$HOME/Jeux"
-  mkdir -p "$games/vide" "$HOME/Library/Application Support/Godot"
+  mkdir -p "$games/vide" "$HOME/$godot_data"
   mv "$tmp/project" "$games/platformer"
   sed -i '' 's/^config\/name=.*/config\/name="Platformer 3D"/' "$games/platformer/project.godot"
   printf 'config_version=5\n\n[application]\n\nconfig/name="Prototype vide"\nconfig/features=PackedStringArray("4.6")\n' > "$games/vide/project.godot"
-  printf '[%s]\n\nfavorite=false\n\n[%s]\n\nfavorite=false\n' "$games/vide" "$games/disparu" > "$HOME/Library/Application Support/Godot/projects.cfg"
+  printf '[%s]\n\nfavorite=false\n\n[%s]\n\nfavorite=false\n' "$games/vide" "$games/disparu" > "$HOME/$godot_data/projects.cfg"
   printf '{"projects": {"%s": {"tabs": ["stage/stage.tscn"], "active": "stage/stage.tscn"}}, "opened": {"%s": 4102444800}}\n' "$games/platformer" "$games/platformer" > "$WORKBENCH_SESSION"
   "$tests/../open.sh" $test_build > "$log" 2>&1 || { cat "$log"; exit 1; }
   cat "$log"
   for step in LIST CREATE; do
     grep -q "^START $step PASS" "$log" || { echo "missing START $step PASS"; exit 1; }
   done
-  if grep '^DEMO ' "$log" > /dev/null; then exit 0; fi
+  if grep '^DEMO ' "$log" > /dev/null; then passed; fi
   game="$games/mon-jeu-d-ete"
   # The project alone opens on its main scene, and the editor's menu opens the window again.
   unset WORKBENCH_SESSION
@@ -1835,8 +1845,8 @@ if [ "$mode" = start ]; then
   for step in OPENED MENU; do
     grep "^START $step PASS" "$tmp/again.log" || { cat "$tmp/again.log"; echo "missing START $step PASS"; exit 1; }
   done
-  grep -h 'ERROR' "$log" "$tmp/again.log" "$HOME/Library/Logs/GDSuite Workbench/"*.log && { echo "Godot reported errors"; exit 1; }
-  grep -q '^START OPENED PASS' "$HOME/Library/Logs/GDSuite Workbench/"*.log || { echo "the window did not open the new project"; exit 1; }
+  grep -h 'ERROR' "$log" "$tmp/again.log" "$HOME/$workbench_logs/"*.log && { echo "Godot reported errors"; exit 1; }
+  grep -q '^START OPENED PASS' "$HOME/$workbench_logs/"*.log || { echo "the window did not open the new project"; exit 1; }
   godot="$GODOT_APP/Contents/MacOS/Godot"
   cp -R "$game" "$tmp/before"
   perl -e 'alarm 60; exec @ARGV' "$godot" --headless --path "$game" --import > "$tmp/import.log" 2>&1 || { cat "$tmp/import.log"; exit 1; }
@@ -1847,7 +1857,7 @@ if [ "$mode" = start ]; then
   cmp "$tmp/before/project.godot" "$tmp/godot.godot"
   cmp "$tmp/before/main.tscn" "$game/main.tscn"
   test "$(cat "$game/.gitignore")" = "$(printf '# Godot 4+ specific ignores\n.godot/\n/android/')"
-  exit 0
+  passed
 fi
 case "$mode" in external|scripts|daily|classes) cp -R "$tmp/project" "$tmp/$mode-before" ;; esac
 if [ "$mode" = crash ]; then
@@ -1903,8 +1913,8 @@ if [ "$mode" = export ]; then
   [ "${WORKBENCH_STEP:-}" = prebuilt ] || WORKBENCH_STEP=build "$tests/../open.sh" $test_build "$tmp/project" stage/stage.tscn > "$log" 2>&1 || { cat "$log"; exit 1; }
   # A home of its own: the templates of the test never go among the user's.
   GODOT_APP=${GODOT_APP:-"$HOME/Projects/godot-builds/4.8/Godot.app"}
-  HOME="$tmp/home" WORKBENCH_STEP=prebuilt WORKBENCH_EXPORT_FILES="$tmp/fichiers"
-  export GODOT_APP HOME WORKBENCH_STEP WORKBENCH_EXPORT_FILES
+  HOME="$tmp/home" APPDATA="$tmp/home/AppData/Roaming" LOCALAPPDATA="$tmp/home/AppData/Local" WORKBENCH_STEP=prebuilt WORKBENCH_EXPORT_FILES="$tmp/fichiers"
+  export GODOT_APP HOME APPDATA LOCALAPPDATA WORKBENCH_STEP WORKBENCH_EXPORT_FILES
   mkdir -p "$HOME" "$tmp/fichiers" "$tmp/project/export"
   # Godot copies a template without running it: the head of a program for x86_64 does.
   python3 - "$tmp/fichiers" "$tmp/project/project.godot" <<'PY_EXPORT'
@@ -1958,7 +1968,7 @@ if [ "$mode" = late ]; then
   WORKBENCH_STEP=prebuilt WORKBENCH_CACHE=${WORKBENCH_CACHE:-"$editor/.build"}
   export WORKBENCH_STEP WORKBENCH_CACHE
   mkdir "$tmp/editor"
-  cp -R "$editor/open.sh" "$editor/preview_cache.py" "$editor/preview" "$tmp/editor/"
+  cp -R "$editor/open.sh" "$editor/preview_cache.py" "$editor/preview" "$editor/tools" "$tmp/editor/"
   python3 "$tests/late_answers.py" "$tmp/editor/preview/engine.gd"
   cp -R "$tmp/project" "$tmp/late-before"
   open="$tmp/editor/open.sh"
@@ -1980,7 +1990,7 @@ if [ "$mode" = import ]; then
 from pathlib import Path
 import sys
 before, after = map(Path, sys.argv[1:])
-listed = lambda root: {str(path.relative_to(root)): path.read_bytes() for path in root.rglob("*") if path.is_file() and ".godot" not in path.parts}
+listed = lambda root: {path.relative_to(root).as_posix(): path.read_bytes() for path in root.rglob("*") if path.is_file() and ".godot" not in path.parts}
 old, new = listed(before), listed(after)
 changed = sorted(name for name in old.keys() | new.keys() if old.get(name) != new.get(name))
 expected = ["coin/sound_coin.wav.import", "enemy/enemy.glb.import", "import/nouveau.webp", "import/nouveau.webp.import", "stage/tiles_albedo.webp.import"]
@@ -1998,7 +2008,7 @@ PY_IMPORT
   for file in coin/sound_coin.wav enemy/enemy.glb import/nouveau.webp stage/tiles_albedo.webp; do
     cmp "$tmp/import-after/$file.import" "$tmp/project/$file.import"
   done
-  exit 0
+  passed
 fi
 if [ "$mode" = model ]; then
   if grep -A4 "^ERROR\|^SCRIPT ERROR" "$log"; then echo "Godot reported errors"; exit 1; fi
@@ -2009,7 +2019,7 @@ if [ "$mode" = model ]; then
 from pathlib import Path
 import sys
 before, after = map(Path, sys.argv[1:])
-listed = lambda root: {str(path.relative_to(root)): path.read_bytes() for path in root.rglob("*") if path.is_file() and ".godot" not in path.parts}
+listed = lambda root: {path.relative_to(root).as_posix(): path.read_bytes() for path in root.rglob("*") if path.is_file() and ".godot" not in path.parts}
 old, new = listed(before), listed(after)
 changed = sorted(name for name in old.keys() | new.keys() if old.get(name) != new.get(name))
 expected = ["enemy/RESET.res", "enemy/corps.res", "enemy/enemy.glb.import", "enemy/idle.res", "enemy/impact.res", "enemy/walk.res"]
@@ -2027,7 +2037,7 @@ PY_MODEL
   if grep 'ERROR' "$tmp/import.log" "$tmp/model.log"; then exit 1; fi
   # Godot has nothing to write again in the settings.
   cmp "$tmp/model.import" "$tmp/project/enemy/enemy.glb.import"
-  exit 0
+  passed
 fi
 if [ "$mode" = canvas ]; then
   grep -q '^CANVAS PASS' "$log"
@@ -2047,14 +2057,14 @@ PY_ANCHORS
   "$godot" --headless --path "$tmp/project" -s "$tests/reopen_canvas.gd" > "$tmp/canvas-anchors.log" 2>&1 || { cat "$tmp/canvas-anchors.log"; exit 1; }
   grep -q '^CANVAS GODOT PASS' "$tmp/canvas-anchors.log" || { cat "$tmp/canvas-anchors.log"; exit 1; }
   cat "$tmp/canvas-anchors.log"
-  exit 0
+  passed
 fi
 if [ "$mode" = previews ]; then
   for step in INSPECTOR FILES EDIT; do
     grep -q "^PREVIEWS $step PASS" "$log" || { echo "missing PREVIEWS $step PASS"; exit 1; }
   done
   cmp "$tmp/preview-before.tscn" "$tmp/project/preview/demo.tscn" || { echo "the scene should not change"; exit 1; }
-  exit 0
+  passed
 fi
 if [ "$mode" = materials ]; then
   for step in PARAMETERS SHADER "NEW SHADER" GRADIENT CURVE; do
@@ -2074,9 +2084,10 @@ if ours != godot:
     sys.exit(1)
 print("MATERIALS FILE PASS the scene is line for line what Godot writes")
 PY_MATERIALS
-  exit 0
+  passed
 fi
 if [ "$mode" = cells ]; then
+  if grep -B1 -A4 "^ERROR\|^SCRIPT ERROR" "$log"; then echo "Godot reported errors"; exit 1; fi
   for step in PAINT SHAPES PATTERN PICKER MESHES HISTORY; do
     grep -q "^CELLS $step PASS" "$log" || { echo "missing CELLS $step PASS"; exit 1; }
   done
@@ -2097,7 +2108,7 @@ for name in ("level.tscn", "blocks.tscn"):
         sys.exit(1)
 print("CELLS FILE PASS both scenes are line for line what Godot writes")
 PY_CELLS
-  exit 0
+  passed
 fi
 if [ "$mode" = sprites ] || [ "$mode" = region ]; then
   if grep -B1 -A4 "^ERROR\|^SCRIPT ERROR" "$log"; then echo "Godot reported errors"; exit 1; fi
@@ -2128,7 +2139,7 @@ for name in ("parts.tscn",) if sys.argv[1] == "region" else ("level.tscn", "coin
         sys.exit(1)
 print("SPRITES FILE PASS the files are line for line what Godot writes")
 PY_SPRITES
-  exit 0
+  passed
 fi
 if [ "$mode" = cells-edit ]; then
   if grep -B1 -A4 "^ERROR\|^SCRIPT ERROR" "$log"; then echo "Godot reported errors"; exit 1; fi
@@ -2151,11 +2162,11 @@ if ours != godot:
     sys.exit(1)
 print("CELLS-EDIT FILE PASS the scene is line for line what Godot writes")
 PY_CELLS
-  exit 0
+  passed
 fi
 if [ "$mode" = particles ]; then
   if grep -B1 -A4 "^ERROR\|^SCRIPT ERROR" "$log"; then echo "Godot reported errors"; exit 1; fi
-  for step in AREA MASK CONVERT FILE; do
+  for step in AREA MASK PAUSE CONVERT FILE; do
     grep -q "^PARTICLES $step PASS" "$log" || { echo "missing PARTICLES $step PASS"; exit 1; }
   done
   godot="${GODOT_APP:-"$HOME/Projects/godot-builds/4.8/Godot.app"}/Contents/MacOS/Godot"
@@ -2175,7 +2186,7 @@ for name in ("night.tscn", "coal.tres"):
         sys.exit(1)
 print("PARTICLES FILE PASS the scene and the material are line for line what Godot writes")
 PY_PARTICLES
-  exit 0
+  passed
 fi
 if [ "$mode" = tree ]; then
   if grep -B1 -A4 "^ERROR\|^SCRIPT ERROR" "$log"; then echo "Godot reported errors"; exit 1; fi
@@ -2199,7 +2210,7 @@ for name in ("street.tscn", "car.tscn"):
         sys.exit(1)
 print("TREE FILE PASS both scenes are line for line what Godot writes")
 PY_TREE
-  exit 0
+  passed
 fi
 if [ "$mode" = tileset ]; then
   if grep -B1 -A4 "^ERROR\|^SCRIPT ERROR" "$log"; then echo "Godot reported errors"; exit 1; fi
@@ -2223,7 +2234,7 @@ for name in ("first.tscn", "level.tscn", "sol.tres"):
         sys.exit(1)
 print("TILESET FILE PASS the scenes and the TileSet are line for line what Godot writes")
 PY_TILESET
-  exit 0
+  passed
 fi
 if [ "$mode" = calls ]; then
   if grep -B1 -A4 "^ERROR\|^SCRIPT ERROR" "$log"; then echo "Godot reported errors"; exit 1; fi
@@ -2246,7 +2257,7 @@ if ours != godot:
     sys.exit(1)
 print("CALLS FILE PASS the scene is line for line what Godot writes")
 PY_CALLS
-  exit 0
+  passed
 fi
 if [ "$mode" = batch ]; then
   if grep -B1 -A4 "^ERROR\|^SCRIPT ERROR" "$log"; then echo "Godot reported errors"; exit 1; fi
@@ -2269,7 +2280,7 @@ for name in expected:
         sys.exit("\n".join(difflib.unified_diff(expected[name].splitlines(), after.get(name, "").splitlines(), "expected", name, lineterm="")))
 print("BATCH FILES PASS only the asked values changed, in four scenes")
 PY_BATCH
-  exit 0
+  passed
 fi
 if [ "$mode" = compare ]; then
   if grep -B1 -A4 "^ERROR\|^SCRIPT ERROR" "$log"; then echo "Godot reported errors"; exit 1; fi
@@ -2279,18 +2290,18 @@ if [ "$mode" = compare ]; then
   diff -r "$tmp/compare-before" "$tmp/project/compare"
   test "$(git -C "$tmp/project" rev-list --count HEAD)" = 2
   echo "COMPARE FILES PASS nothing was written, in the project or in Git"
-  exit 0
+  passed
 fi
 if [ "$mode" = late ]; then
   if grep -B1 -A4 "^ERROR\|^SCRIPT ERROR" "$log"; then echo "Godot reported errors"; exit 1; fi
-  for step in DUPLICATE DELETE INSPECTOR ORDER VIEW RELOAD DELETED REFUSAL TAB RESTART DRAG PANEL "Snapped 3D"; do
+  for step in DUPLICATE DELETE INSPECTOR ORDER VIEW RELOAD DELETED REFUSAL TAB RESTART DRAG PANEL DROPPED "Snapped 3D"; do
     grep -q "^LATE $step PASS" "$log" || { echo "missing LATE $step PASS"; exit 1; }
   done
   for step in Overtaken Renamed Menu Pressed Undone Saved Escaped Lost Expired; do
     test "$(grep -c "^LATE $step [23]D PASS" "$log")" = 2 || { echo "missing LATE $step PASS"; exit 1; }
   done
   diff -r -x .godot "$tmp/late-before" "$tmp/project" || { echo "a late answer changed the project"; exit 1; }
-  exit 0
+  passed
 fi
 if [ "$mode" = external ]; then
   if grep -B1 -A4 "^ERROR\|^SCRIPT ERROR" "$log"; then echo "Godot reported errors"; exit 1; fi
@@ -2301,7 +2312,7 @@ if [ "$mode" = external ]; then
 from pathlib import Path
 import sys
 before, after = map(Path, sys.argv[1:])
-listed = lambda root: {str(path.relative_to(root)): path.read_bytes() for path in root.rglob("*") if path.is_file() and ".godot" not in path.parts}
+listed = lambda root: {path.relative_to(root).as_posix(): path.read_bytes() for path in root.rglob("*") if path.is_file() and ".godot" not in path.parts}
 old, new = listed(before), listed(after)
 changed = sorted(name for name in old.keys() | new.keys() if old.get(name) != new.get(name))
 expected = ["README.md", "coin/coin.gd", "coin/coin.tscn", "enemy/enemy.tscn", "game.tscn", "neuf/image.webp", "neuf/image.webp.import", "stage/stage.tscn"]
@@ -2309,7 +2320,7 @@ if changed != expected:
     sys.exit(f"other files changed: {changed}")
 print("EXTERNAL FILES PASS only the files of the test changed")
 PY_EXTERNAL
-  exit 0
+  passed
 fi
 if [ "$mode" = scripts ]; then
   if grep -B1 -A4 "^ERROR\|^SCRIPT ERROR" "$log"; then echo "Godot reported errors"; exit 1; fi
@@ -2320,7 +2331,7 @@ if [ "$mode" = scripts ]; then
 from pathlib import Path
 import re, sys
 before, after = map(Path, sys.argv[1:])
-listed = lambda root: {str(path.relative_to(root)): path.read_text(errors="replace") for path in root.rglob("*") if path.is_file() and ".godot" not in path.parts}
+listed = lambda root: {path.relative_to(root).as_posix(): path.read_text(errors="replace") for path in root.rglob("*") if path.is_file() and ".godot" not in path.parts}
 old, new = listed(before), listed(after)
 expected = dict(old)
 assert new["player/follow_camera.gd"].replace("# Ici\n", "", 1) == old["player/follow_camera.gd"] + "\n# Un\n"
@@ -2344,7 +2355,7 @@ PY_SCRIPTS
   import_project "$tmp/import.log" || { cat "$tmp/import.log"; exit 1; }
   perl -e 'alarm 60; exec @ARGV' "$godot" --headless --path "$tmp/project" --script "$tests/reopen_moved.gd" > "$tmp/moved.log" 2>&1 || { cat "$tmp/moved.log"; exit 1; }
   grep '^SCRIPTS GODOT PASS' "$tmp/moved.log" || { cat "$tmp/moved.log"; exit 1; }
-  exit 0
+  passed
 fi
 if [ "$mode" = classes ]; then
   if grep -B1 -A4 "^ERROR\|^SCRIPT ERROR" "$log"; then echo "Godot reported errors"; exit 1; fi
@@ -2363,14 +2374,14 @@ field = lambda entry, name: re.search(rf'"{name}": &?"([^"]*)"', entry).group(1)
 godot = sorted(" ".join(field(entry, name) for name in ("class", "base", "path")) for entry in re.findall(r"\{(.*?)\}", text, re.S))
 ours = sorted(line[6:] for line in log.read_text(errors="replace").splitlines() if line.startswith("CLASS "))
 assert godot == ours and any(line.startswith("Tapis Plateforme ") for line in ours), (godot, ours)
-listed = lambda root: {str(path.relative_to(root)): path.read_bytes() for path in root.rglob("*") if path.is_file() and ".godot" not in path.parts}
+listed = lambda root: {path.relative_to(root).as_posix(): path.read_bytes() for path in root.rglob("*") if path.is_file() and ".godot" not in path.parts}
 old, new = listed(before), listed(after)
 changed = sorted(name for name in old.keys() | new.keys() if old.get(name) != new.get(name))
 if changed != ["stage/glissante.gd", "stage/plateforme.gd", "stage/stage.tscn", "tapis.gd"]:
     sys.exit(f"other files changed: {changed}")
 print("CLASSES GODOT PASS the editor of Godot lists the same classes, and only the files of the test changed")
 PY_CLASSES
-  exit 0
+  passed
 fi
 if [ "$mode" = daily ]; then
   if grep -B1 -A4 "^ERROR\|^SCRIPT ERROR" "$log"; then echo "Godot reported errors"; exit 1; fi
@@ -2381,7 +2392,7 @@ if [ "$mode" = daily ]; then
 from pathlib import Path
 import re, sys
 before, after = map(Path, sys.argv[1:])
-listed = lambda root: {str(path.relative_to(root)): path.read_text(errors="replace") for path in root.rglob("*") if path.is_file() and ".godot" not in path.parts}
+listed = lambda root: {path.relative_to(root).as_posix(): path.read_text(errors="replace") for path in root.rglob("*") if path.is_file() and ".godot" not in path.parts}
 old, new = listed(before), listed(after)
 changed = sorted(name for name in old.keys() | new.keys() if old.get(name) != new.get(name))
 if changed != ["coin/coin.tscn", "stage/copie.tscn", "stage/stage.tscn"]:
@@ -2402,7 +2413,7 @@ PY_DAILY
   perl -e 'alarm 60; exec @ARGV' "$godot" --headless --path "$tmp/project" --script "$tests/reopen_daily.gd" > "$tmp/daily.log" 2>&1 || { cat "$tmp/daily.log"; exit 1; }
   grep '^DAILY GODOT PASS' "$tmp/daily.log" || { cat "$tmp/daily.log"; exit 1; }
   if grep 'ERROR\|invalid UID' "$tmp/import.log" "$tmp/daily.log"; then exit 1; fi
-  exit 0
+  passed
 fi
 if [ "$mode" = crash ]; then
   if grep -h -B1 -A4 "^ERROR\|^SCRIPT ERROR" "$tmp/crash.log" "$log"; then echo "Godot reported errors"; exit 1; fi
@@ -2412,7 +2423,7 @@ if [ "$mode" = crash ]; then
 from pathlib import Path
 import sys
 before, after = map(Path, sys.argv[1:])
-listed = lambda root: {str(path.relative_to(root)): path.read_text(errors="replace") for path in root.rglob("*") if path.is_file() and ".godot" not in path.parts}
+listed = lambda root: {path.relative_to(root).as_posix(): path.read_text(errors="replace") for path in root.rglob("*") if path.is_file() and ".godot" not in path.parts}
 old, new = listed(before), listed(after)
 changed = sorted(name for name in old.keys() | new.keys() if old.get(name) != new.get(name))
 if changed != ["coin/coin.gd", "coin/coin.tscn", "stage/stage.tscn"]:
@@ -2421,14 +2432,17 @@ assert new["coin/coin.gd"] == old["coin/coin.gd"] + "\n# Pas encore enregistré\
 assert '[node name="CircleCopy"' in new["coin/coin.tscn"] and '[node name="ExtraFloor1Copy"' in new["stage/stage.tscn"]
 print("CRASH FILES PASS only the two scenes and the script hold the recovered work")
 PY_CRASH
-  exit 0
+  passed
 fi
 if [ "$mode" = files ]; then
   if grep -B1 -A4 "^ERROR\|^SCRIPT ERROR" "$log"; then echo "Godot reported errors"; exit 1; fi
   for step in MOVE RENAME CREATE SEVERAL DELETE; do
     grep -q "^FILES $step PASS" "$log" || { echo "missing FILES $step PASS"; exit 1; }
   done
-  test -f "$tmp/trash/essai.gd" && test -f "$tmp/trash/note_a.json" && test -f "$tmp/trash/note_b.json"
+  # One per line: in a list with &&, only the last one stops the script.
+  test -f "$tmp/trash/essai.gd"
+  test -f "$tmp/trash/note_a.json"
+  test -f "$tmp/trash/note_b.json"
   python3 - "$tmp/files-before" "$tmp/project" <<'PY_FILES'
 from pathlib import Path
 import sys
@@ -2439,7 +2453,7 @@ def moved(name):
         if name.startswith(old):
             return new + name[len(old):]
     return name
-listed = lambda root: {str(path.relative_to(root)) for path in root.rglob("*") if path.is_file() and ".godot" not in path.parts}
+listed = lambda root: {path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file() and ".godot" not in path.parts}
 expected = {moved(name) for name in listed(before)} | {"stage/carte.tscn"}
 if listed(after) != expected:
     sys.exit(f"other files changed: {sorted(listed(after) ^ expected)}")
@@ -2456,7 +2470,7 @@ PY_FILES
   perl -e 'alarm 60; exec @ARGV' "$godot" --headless --path "$tmp/project" --script "$tests/reopen_files.gd" > "$tmp/files.log" 2>&1 || { cat "$tmp/files.log"; exit 1; }
   grep '^FILES GODOT PASS' "$tmp/files.log" || { cat "$tmp/files.log"; exit 1; }
   if grep 'ERROR\|invalid UID' "$tmp/import.log" "$tmp/files.log"; then exit 1; fi
-  exit 0
+  passed
 fi
 if [ "$mode" = project ]; then
   if grep -B1 -A4 "^ERROR\|^SCRIPT ERROR" "$log"; then echo "Godot reported errors"; exit 1; fi
@@ -2488,7 +2502,7 @@ for start, end in (("sprint={", "\n}\n"), ("[autoload]", "\n\n[")):
         sys.exit(f"{part[0]}\n--- godot\n{part[1]}")
 print("PROJECT FILE PASS three lines replaced, the rest and the comment kept, in Godot's order")
 PY_PROJECT
-  exit 0
+  passed
 fi
 if [ "$mode" = daylight ]; then
   for step in SWITCH SETTINGS SCENE; do
@@ -2500,7 +2514,7 @@ if [ "$mode" = daylight ]; then
   cat "$tmp/daylight-output.log"
   grep -q '^GODOT DAYLIGHT REOPEN PASS' "$tmp/daylight-output.log" || exit 1
   diff "$tmp/project/daylight/dusk.tscn" "$tmp/project/daylight/godot.tscn" || { echo "Godot saves the scene differently"; exit 1; }
-  exit 0
+  passed
 fi
 if [ "$mode" = handles ]; then
   for step in BOX ROUND PATH WALL RECT POLYGON CREATE; do
@@ -2514,7 +2528,7 @@ if [ "$mode" = handles ]; then
   for file in space flat; do
     diff "$tmp/project/handles/$file.tscn" "$tmp/project/handles/$file-godot.tscn" || { echo "Godot saves $file.tscn differently"; exit 1; }
   done
-  exit 0
+  passed
 fi
 if [ "$mode" = groups ]; then
   for step in LOCK CHILDREN ROW NEW PROJECT INHERITED HISTORY; do
@@ -2523,7 +2537,7 @@ if [ "$mode" = groups ]; then
   grep -q '^GROUPS PASS$' "$log" || { echo "missing GROUPS PASS"; exit 1; }
   cmp "$tmp/groups-before.tscn" "$tmp/project/groups/demo.tscn" || { echo "the scene should not change"; exit 1; }
   diff "$tmp/groups-before.godot" "$tmp/project/project.godot" || { echo "the settings should be back"; exit 1; }
-  exit 0
+  passed
 fi
 if [ "$mode" = layers ]; then
   for step in CELLS ALONE NAME LIST MORE RENDER; do
@@ -2532,7 +2546,7 @@ if [ "$mode" = layers ]; then
   grep -q '^LAYERS PASS$' "$log" || { echo "missing LAYERS PASS"; exit 1; }
   cmp "$tmp/layers-before.tscn" "$tmp/project/layers/demo.tscn" || { echo "the scene should not change"; exit 1; }
   diff "$tmp/layers-before.godot" "$tmp/project/project.godot" || { echo "the settings should be back"; exit 1; }
-  exit 0
+  passed
 fi
 if [ "$mode" = shader-editor ]; then
   for step in OPEN SAVE BOTH WORKBENCH CLOSE; do
@@ -2542,7 +2556,7 @@ if [ "$mode" = shader-editor ]; then
   sed 's/vec3(1.0, 0.0, 0.0)/vec3(0.0, 0.0, 1.0)/' "$tmp/tint-before.gdshader" | cmp - "$tmp/project/shader/tint.gdshader" || { echo "the shader should change on one line"; exit 1; }
   cmp "$tmp/demo-before.tscn" "$tmp/project/shader/demo.tscn" || { echo "the scene should not change"; exit 1; }
   cmp "$source_project/player/player.gd" "$tmp/project/player/player.gd" || { echo "the script should not change"; exit 1; }
-  exit 0
+  passed
 fi
 if [ "$mode" = placing ]; then
   for step in FLOOR VERTEX KEYS ORIGIN PATH; do
@@ -2550,14 +2564,14 @@ if [ "$mode" = placing ]; then
   done
   grep -q '^PLACING PASS$' "$log" || { echo "missing PLACING PASS"; exit 1; }
   cmp "$tmp/placing-before.tscn" "$tmp/project/placing/yard.tscn" || { echo "the scene should not change"; exit 1; }
-  exit 0
+  passed
 fi
 if [ "$mode" = file-places ]; then
   for step in FAVORITES HISTORY SORT WORKBENCH; do
     grep -q "^FILE PLACES $step PASS" "$log" || { echo "missing FILE PLACES $step PASS"; exit 1; }
   done
   grep -q '^FILE PLACES PASS$' "$log" || { echo "missing FILE PLACES PASS"; exit 1; }
-  exit 0
+  passed
 fi
 if [ "$mode" = follow ]; then
   for step in RENAME BACK CUT; do
@@ -2567,7 +2581,7 @@ if [ "$mode" = follow ]; then
   for file in coin.gd coin.tscn room.tscn gold.tscn; do
     cmp "$tmp/follow-before/$file" "$tmp/project/follow/$file" || { echo "undo should give $file back"; exit 1; }
   done
-  exit 0
+  passed
 fi
 if [ "$mode" = resize ]; then
   if grep -B1 -A4 "^ERROR\|^SCRIPT ERROR" "$log"; then echo "Godot reported errors"; exit 1; fi
@@ -2590,7 +2604,7 @@ if ours != godot:
     sys.exit(1)
 print("RESIZE FILE PASS the scene is line for line what Godot writes")
 PY_RESIZE
-  exit 0
+  passed
 fi
 if [ "$mode" = canvas-edit ]; then
   for step in PICK GROUP GRID SMART STEPS; do
@@ -2598,7 +2612,7 @@ if [ "$mode" = canvas-edit ]; then
   done
   grep -q '^CANVAS EDIT PASS$' "$log" || { echo "missing CANVAS EDIT PASS"; exit 1; }
   cmp "$tmp/yard-before.tscn" "$tmp/project/canvas/yard.tscn" || { echo "the scene should not change"; exit 1; }
-  exit 0
+  passed
 fi
 if [ "$mode" = script-editor ]; then
   for step in OPEN METHODS MENUS REGION FOLD BREAKPOINTS WARNINGS PLACES LIST FILES; do
@@ -2608,7 +2622,7 @@ if [ "$mode" = script-editor ]; then
   for file in player/player.gd enemy/enemy.gd coin/coin.gd stage/stage.tscn; do
     cmp "$source_project/$file" "$tmp/project/$file" || { echo "$file should not change"; exit 1; }
   done
-  exit 0
+  passed
 fi
 if [ "$mode" = audio ]; then
   for step in BUSES VOLUME EFFECT LEVELS ORDER UNDO FILE LAYOUT; do
@@ -2620,14 +2634,14 @@ if [ "$mode" = audio ]; then
   godot="${GODOT_APP:-"$HOME/Projects/godot-builds/4.8/Godot.app"}/Contents/MacOS/Godot"
   perl -e 'alarm 60; exec @ARGV' "$godot" --headless --path "$tmp/project" --script "$tests/reopen_audio.gd" > "$tmp/audio.log" 2>&1 || { cat "$tmp/audio.log"; exit 1; }
   grep '^AUDIO GODOT PASS' "$tmp/audio.log" || { cat "$tmp/audio.log"; exit 1; }
-  exit 0
+  passed
 fi
 if [ "$mode" = sliders ]; then
   for step in NUMBERS LIVE COLOR GRADIENT DEFAULTS MATH ANGLES; do
     grep -q "^SLIDERS $step PASS" "$log" || { echo "missing SLIDERS $step PASS"; exit 1; }
   done
   cmp "$tmp/sliders-before.tscn" "$tmp/project/sliders/demo.tscn" || { echo "the scene should not change"; exit 1; }
-  exit 0
+  passed
 fi
 if [ "$mode" = shader ]; then
   for step in PREVIEW ERRORS SAVE OUTPUT; do
@@ -2644,16 +2658,24 @@ if [ "$mode" = shader ]; then
     grep -q '^RENDERER mobile ' "$log"
     grep -q '^RENDERER RESTART PASS' "$log"
   fi
-  bundle=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$(dirname "$godot")/../Info.plist")
+  bundle= inserted=LD_PRELOAD
+  engine="${WORKBENCH_CACHE:-"$tests/../.build"}/target${test_build:+-demo}/release/$library"
+  if [ "$(uname -s)" = Darwin ]; then
+    bundle=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$(dirname "$godot")/../Info.plist")
+    inserted=DYLD_INSERT_LIBRARIES
+  else
+    # LD_PRELOAD splits at the spaces that the path of a checkout can have.
+    cp "$engine" "$tmp/$library"
+    engine="$tmp/$library"
+  fi
   # Without the focus or a Dock icon, as shared::in_background does. macOS drops this
   # variable when it starts Perl, so Perl sets it.
-  engine="${WORKBENCH_CACHE:-"$tests/../.build"}/target${test_build:+-demo}/release/libengine.dylib"
-  __CFBundleIdentifier="$bundle" perl -e 'alarm 30; $ENV{DYLD_INSERT_LIBRARIES} = shift; exec @ARGV' "$engine" "$godot" --audio-driver Dummy --path "$tmp/project" --resolution 256x256 --position -1000,-1000 --script "$tests/rendered_game.gd" > "$tmp/render.log" 2>&1 || { cat "$tmp/render.log"; exit 1; }
+  __CFBundleIdentifier="$bundle" perl -e 'alarm 30; my $name = shift; $ENV{$name} = shift; exec @ARGV' "$inserted" "$engine" "$godot" --audio-driver Dummy --path "$tmp/project" --resolution 256x256 --position -1000,-1000 --script "$tests/rendered_game.gd" > "$tmp/render.log" 2>&1 || { cat "$tmp/render.log"; exit 1; }
   sample=$(sed -n 's/^GAME PIXEL //p' "$tmp/render.log")
   [ -n "$sample" ] && grep -Fxq "SHARED PIXEL $sample" "$log" || { cat "$tmp/render.log"; echo "shared image differs from the game"; exit 1; }
   echo "RENDERER PASS $sample"
   echo "SHADER GODOT PASS Godot loads the saved shader without error"
-  exit 0
+  passed
 fi
 if [ "$mode" = export ]; then
   for step in TEMPLATES SETTINGS PRESETS GAME; do
@@ -2661,8 +2683,9 @@ if [ "$mode" = export ]; then
   done
   if grep "^SCRIPT ERROR" "$log"; then exit 1; fi
   godot="$GODOT_APP/Contents/MacOS/Godot"
-  [ -x "$tmp/sortie/jeu.x86_64" ] && grep -aq "Linux release" "$tmp/sortie/jeu.x86_64" || { echo "the game is not exported"; exit 1; }
-  [ -z "$(ls -A "$HOME/Library/Application Support/Godot/export_templates" | grep workbench)" ] || { echo "unpacked templates stay"; exit 1; }
+  # Windows does not mark the files that can run.
+  { [ -n "$exe" ] || [ -x "$tmp/sortie/jeu.x86_64" ]; } && grep -aq "Linux release" "$tmp/sortie/jeu.x86_64" || { echo "the game is not exported"; exit 1; }
+  [ -z "$(ls -A "$HOME/$godot_data/export_templates" | grep workbench)" ] || { echo "unpacked templates stay"; exit 1; }
   # The pack holds the chosen scene, its script, and not the rest of the project.
   mkdir "$tmp/vide"
   (cd "$tmp/vide" && perl -e 'alarm 60; exec @ARGV' "$godot" --headless --main-pack "$tmp/sortie/jeu.pck") > "$tmp/game.log" 2>&1 || { cat "$tmp/game.log"; exit 1; }
@@ -2671,7 +2694,7 @@ if [ "$mode" = export ]; then
 from pathlib import Path
 import sys
 before, after = map(Path, sys.argv[1:])
-listed = lambda root: {str(path.relative_to(root)): path.read_bytes() for path in root.rglob("*") if path.is_file() and ".godot" not in path.parts}
+listed = lambda root: {path.relative_to(root).as_posix(): path.read_bytes() for path in root.rglob("*") if path.is_file() and ".godot" not in path.parts}
 old, new = listed(before), listed(after)
 changed = sorted(name for name in old.keys() | new.keys() if old.get(name) != new.get(name))
 if changed != ["export_presets.cfg"]:
@@ -2688,7 +2711,7 @@ PY_EXPORTED
   cmp "$tmp/presets.cfg" "$tmp/project/export_presets.cfg" || { diff "$tmp/presets.cfg" "$tmp/project/export_presets.cfg"; exit 1; }
   grep -q '^script_encryption_key="cle"$' "$tmp/project/.godot/export_credentials.cfg" || { echo "the secret is lost"; exit 1; }
   echo "EXPORT GODOT PASS the pack runs, and Godot writes the same presets"
-  exit 0
+  passed
 fi
 if [ "$mode" = debugger ]; then
   for step in STOP EXPRESSION STEPS VARIABLES BREAKPOINTS GAME PROFILER PAUSE RELOAD ERROR; do
@@ -2699,12 +2722,12 @@ if [ "$mode" = debugger ]; then
   diff "$tmp/player-before.gd" "$tmp/project/debugger/player.gd" > "$tmp/player.diff" || true
   [ "$(grep -c "^[<>]" "$tmp/player.diff")" = 3 ] || { cat "$tmp/player.diff"; exit 1; }
   if grep -rl 'player.gd:' "$tmp/project" --include='*.godot' --include='*.cfg'; then echo "a breakpoint is in the project"; exit 1; fi
-  exit 0
+  passed
 fi
 if [ "$mode" = launch ]; then
   grep -q '^LAUNCH PASS' "$log"
   grep -Fq '[connection signal="launched" from="Probe" to="Probe" method="report_launch"]' "$tmp/project/launch/current.tscn"
-  exit 0
+  passed
 fi
 if [ "$mode" = signals ]; then
   grep -q '^SIGNALS PASS' "$log"
@@ -2716,7 +2739,7 @@ if [ "$mode" = signals ]; then
     exit 1
   fi
   cat "$tmp/check.log"
-  exit 0
+  passed
 fi
 if [ "$mode" = script ]; then
   for step in ATTACH OPEN EDIT KEYS UNDO SAVE DIAGNOSTICS FORMAT OUTPUT GOTO FIND FUNCTION DEFINITION "DEFINITION FILES" COMPLETION; do
@@ -2763,7 +2786,7 @@ GD_CHECK
   perl -e 'alarm 60; exec @ARGV' "$godot" --headless --path "$tmp/project" -s res://workbench_check_script.gd > "$tmp/check.log" 2>&1 || { cat "$tmp/check.log"; exit 1; }
   grep -Eq '^SCRIPT SCENE res://stage/extra_floor_1.gd$' "$tmp/check.log" || { cat "$tmp/check.log"; exit 1; }
   echo "SCRIPT GODOT PASS Godot parses both scripts and loads ExtraFloor1 with its script"
-  exit 0
+  passed
 fi
 if [ "$mode" = optics ]; then
   grep -Eq '^OPTICS PASS ' "$log"
@@ -2801,7 +2824,7 @@ elif [ "$mode" = assets ]; then
   done
   grep -Eq '^ASSETS PASS' "$log"
 elif [ "$mode" = interface ]; then
-  for step in TREE EYE INSPECTOR BOTTOM AREAS FILES SCENES TOOLS SWITCH; do
+  for step in TREE EYE INSPECTOR BOTTOM AREAS FILES SCENES TOOLS TITLE HINTS SWITCH; do
     grep -Eq "^INTERFACE $step PASS" "$log" || { echo "missing INTERFACE $step PASS"; exit 1; }
   done
   grep -Eq '^INTERFACE PASS$' "$log"
@@ -3267,7 +3290,7 @@ if sys.argv[3] == "group":
 assert [old for old, new in zip(old_lines, new_lines) if old != new] == expected
 print("FILES PASS only the expected transform lines changed")
 PY
-if [ "$mode" = selection ] || [ "$mode" = animation ] || [ "$mode" = tabs ] || [ "$mode" = views ] || [ "$mode" = profiles ] || [ "$mode" = interface ] || [ "$mode" = presets ] || [ "$mode" = comfort ] || [ "$mode" = docking ] || [ "$mode" = new-scene ] || [ "$mode" = grid ] || [ "$mode" = magnet ] || [ "$mode" = perspective ]; then exit 0; fi
+if [ "$mode" = selection ] || [ "$mode" = animation ] || [ "$mode" = tabs ] || [ "$mode" = views ] || [ "$mode" = profiles ] || [ "$mode" = interface ] || [ "$mode" = presets ] || [ "$mode" = comfort ] || [ "$mode" = docking ] || [ "$mode" = new-scene ] || [ "$mode" = grid ] || [ "$mode" = magnet ] || [ "$mode" = perspective ]; then passed; fi
 app=${GODOT_APP:-"$HOME/Projects/godot-builds/4.8/Godot.app"}
 cache=${WORKBENCH_CACHE:-"$tests/../.build"}
 godot="$cache/Godot.app/Contents/MacOS/Godot"
@@ -3278,7 +3301,7 @@ if [ "$mode" = box ]; then
   "$godot" --headless --path "$tmp/project" --log-file "$tmp/box-geometry.log" --script "$tests/box_geometry.gd" -- "$tests/../preview/box_selection.gd" > "$tmp/box-geometry-output.log" 2>&1
   cat "$tmp/box-geometry-output.log"
   grep -Eq '^BOX GEOMETRY PASS$' "$tmp/box-geometry-output.log"
-  exit 0
+  passed
 fi
 import_project "$tmp/import-output.log" || { cat "$tmp/import-output.log"; exit 1; }
 if [ "$mode" = keys ]; then
@@ -3288,7 +3311,7 @@ if [ "$mode" = keys ]; then
   }
   cat "$tmp/reopen-output.log"
   grep -Eq '^GODOT KEYS REOPEN PASS' "$tmp/reopen-output.log"
-  exit 0
+  passed
 fi
 if [ "$mode" = clips ]; then
   "$godot" --headless --path "$tmp/project" --log-file "$tmp/reopen.log" --script "$tests/reopen_clips.gd" -- "$tmp/expected.json" > "$tmp/reopen-output.log" 2>&1 || {
@@ -3297,7 +3320,7 @@ if [ "$mode" = clips ]; then
   }
   cat "$tmp/reopen-output.log"
   grep -Eq '^GODOT CLIPS REOPEN PASS' "$tmp/reopen-output.log"
-  exit 0
+  passed
 fi
 if [ "$mode" = curves ]; then
   "$godot" --headless --path "$tmp/project" --log-file "$tmp/reopen.log" --script "$tests/reopen_curves.gd" -- "$tmp/expected.json" > "$tmp/reopen-output.log" 2>&1 || {
@@ -3306,7 +3329,7 @@ if [ "$mode" = curves ]; then
   }
   cat "$tmp/reopen-output.log"
   grep -Eq '^GODOT CURVES REOPEN PASS' "$tmp/reopen-output.log"
-  exit 0
+  passed
 fi
 if [ "$mode" = bezier ]; then
   "$godot" --headless --path "$tmp/project" --log-file "$tmp/reopen.log" --script "$tests/reopen_bezier.gd" -- "$tmp/expected.json" > "$tmp/reopen-output.log" 2>&1 || {
@@ -3315,7 +3338,7 @@ if [ "$mode" = bezier ]; then
   }
   cat "$tmp/reopen-output.log"
   grep -Eq '^GODOT BEZIER REOPEN PASS' "$tmp/reopen-output.log"
-  exit 0
+  passed
 fi
 if [ "$mode" = properties ]; then
   "$godot" --headless --path "$tmp/project" --log-file "$tmp/reopen.log" --script "$tests/reopen_properties.gd" > "$tmp/reopen-output.log" 2>&1 || {
@@ -3324,7 +3347,7 @@ if [ "$mode" = properties ]; then
   }
   cat "$tmp/reopen-output.log"
   grep -Eq '^GODOT PROPERTIES REOPEN PASS' "$tmp/reopen-output.log"
-  exit 0
+  passed
 fi
 if [ "$mode" = collections ]; then
   "$godot" --headless --path "$tmp/project" --log-file "$tmp/reopen.log" --script "$tests/reopen_collections.gd" > "$tmp/reopen-output.log" 2>&1 || {
@@ -3333,7 +3356,7 @@ if [ "$mode" = collections ]; then
   }
   cat "$tmp/reopen-output.log"
   grep -Eq '^GODOT COLLECTIONS REOPEN PASS' "$tmp/reopen-output.log"
-  exit 0
+  passed
 fi
 if [ "$mode" = level ] || [ "$mode" = assets ] || [ "$mode" = editable ] || [ "$mode" = instances ]; then
   label=$(printf %s "$mode" | tr a-z A-Z)
@@ -3382,7 +3405,7 @@ if not expected_added and not expected_removed:
     assert not order, "\n".join(order)
     print(f"GODOT {label} ORDER PASS the scene file is line for line what Godot writes, besides {len(moved)} lines Godot also moves in the original")
 PY_LEVEL
-  exit 0
+  passed
 fi
 if [ "$mode" = inherited ]; then
   "$godot" --headless --path "$tmp/project" --log-file "$tmp/reopen.log" --script "$tests/reopen_inherited.gd" > "$tmp/reopen-output.log" 2>&1 || {
@@ -3394,7 +3417,7 @@ if [ "$mode" = inherited ]; then
   if grep -Eq '^(ERROR|SCRIPT ERROR|WARNING):' "$log" "$tmp/reopen-output.log"; then
     exit 1
   fi
-  exit 0
+  passed
 fi
 if [ "$mode" = resources ]; then
   "$godot" --headless --path "$tmp/project" --log-file "$tmp/reopen.log" --script "$tests/reopen_resources.gd" > "$tmp/reopen-output.log" 2>&1 || {
@@ -3403,7 +3426,7 @@ if [ "$mode" = resources ]; then
   }
   cat "$tmp/reopen-output.log"
   grep -Eq '^GODOT RESOURCES REOPEN PASS' "$tmp/reopen-output.log"
-  exit 0
+  passed
 fi
 if [ "$mode" = player ]; then
   "$godot" --headless --path "$tmp/project" --log-file "$tmp/reopen.log" --script "$tests/reopen_player.gd" > "$tmp/reopen-output.log" 2>&1 || {
@@ -3412,7 +3435,7 @@ if [ "$mode" = player ]; then
   }
   cat "$tmp/reopen-output.log"
   grep -Eq '^GODOT PLAYER REOPEN PASS' "$tmp/reopen-output.log"
-  exit 0
+  passed
 fi
 if [ "$mode" = tracks ]; then
   "$godot" --headless --path "$tmp/project" --log-file "$tmp/reopen.log" --script "$tests/reopen_tracks.gd" -- "$tmp/expected.json" > "$tmp/reopen-output.log" 2>&1 || {
@@ -3421,7 +3444,7 @@ if [ "$mode" = tracks ]; then
   }
   cat "$tmp/reopen-output.log"
   grep -Eq '^GODOT TRACKS REOPEN PASS' "$tmp/reopen-output.log"
-  exit 0
+  passed
 fi
 if [ "$mode" = values ]; then
   "$godot" --headless --path "$tmp/project" --log-file "$tmp/reopen.log" --script "$tests/reopen_values.gd" -- "$tmp/expected.json" > "$tmp/reopen-output.log" 2>&1 || {
@@ -3430,7 +3453,7 @@ if [ "$mode" = values ]; then
   }
   cat "$tmp/reopen-output.log"
   grep -Eq '^GODOT VALUES REOPEN PASS' "$tmp/reopen-output.log"
-  exit 0
+  passed
 fi
 if [ "$mode" = optics ]; then
   "$godot" --headless --path "$tmp/project" --log-file "$tmp/reopen.log" --script "$tests/reopen_optics.gd" > "$tmp/reopen-output.log" 2>&1 || {
@@ -3439,19 +3462,19 @@ if [ "$mode" = optics ]; then
   }
   cat "$tmp/reopen-output.log"
   grep -Eq '^GODOT OPTICS REOPEN PASS$' "$tmp/reopen-output.log"
-  exit 0
+  passed
 fi
 if [ "$mode" = create ]; then
   "$godot" --headless --path "$tmp/project" --log-file "$tmp/create.log" --script "$tests/reopen_create.gd" -- "$tmp/expected.json" > "$tmp/create-output.log" 2>&1
   cat "$tmp/create-output.log"
   grep -Eq '^GODOT CREATE REOPEN PASS' "$tmp/create-output.log"
-  exit 0
+  passed
 fi
 if [ "$mode" = delete ]; then
   "$godot" --headless --path "$tmp/project" --log-file "$tmp/delete.log" --script "$tests/reopen_delete.gd" > "$tmp/delete-output.log" 2>&1
   cat "$tmp/delete-output.log"
   grep -Eq '^GODOT DELETE REOPEN PASS' "$tmp/delete-output.log"
-  exit 0
+  passed
 fi
 if [ "$mode" = reparent ]; then
   "$godot" --headless --path "$tmp/project" --log-file "$tmp/reparent.log" --script "$tests/reopen_reparent.gd" -- --resave-test-copy > "$tmp/reparent-output.log" 2>&1 || {
@@ -3460,19 +3483,19 @@ if [ "$mode" = reparent ]; then
   }
   cat "$tmp/reparent-output.log"
   grep -Eq '^GODOT REPARENT REOPEN PASS' "$tmp/reparent-output.log"
-  exit 0
+  passed
 fi
 if [ "$mode" = rename ]; then
   "$godot" --headless --path "$tmp/project" --log-file "$tmp/rename.log" --script "$tests/reopen_rename.gd" > "$tmp/rename-output.log" 2>&1
   cat "$tmp/rename-output.log"
   grep -Eq '^GODOT RENAME REOPEN PASS' "$tmp/rename-output.log"
-  exit 0
+  passed
 fi
 if [ "$mode" = duplicate ]; then
   "$godot" --headless --path "$tmp/project" --log-file "$tmp/duplicate.log" --script "$tests/reopen_duplicate.gd" > "$tmp/duplicate-output.log" 2>&1
   cat "$tmp/duplicate-output.log"
   grep -Eq '^GODOT DUPLICATE REOPEN PASS' "$tmp/duplicate-output.log"
-  exit 0
+  passed
 fi
 "$godot" --headless --path "$tmp/project" --log-file "$tmp/reopen.log" --script "$tests/reopen.gd" -- "$tmp/expected.json" > "$tmp/reopen-output.log" 2>&1
 cat "$tmp/reopen-output.log"
@@ -3486,3 +3509,4 @@ elif [ "$mode" = group ]; then
 else
   grep -Eq '^GODOT REOPEN PASS' "$tmp/reopen-output.log"
 fi
+passed

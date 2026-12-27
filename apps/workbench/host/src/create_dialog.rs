@@ -262,8 +262,8 @@ impl Workbench {
                 dialog.open.insert(name);
             }
             "backspace" | "delete" => self.create_query(|query| _ = query.pop()),
-            "a" if key.modifiers.platform => dialog.all = !dialog.query.is_empty(),
-            "v" if key.modifiers.platform => {
+            "a" if crate::keys::command(key.modifiers) => dialog.all = !dialog.query.is_empty(),
+            "v" if crate::keys::command(key.modifiers) => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                     self.create_query(|query| query.push_str(text.trim()));
                 }
@@ -480,17 +480,20 @@ impl Workbench {
                             })
                         }))
                         .child(div().flex_none().size(px(14.)).children(row.parent.then(|| {
-                            theme::icon(if row.open { "GuiTreeArrowDown" } else { "GuiTreeArrowRight" }, palette.muted).size(px(12.)).id(("create-arrow", at)).on_click(move |_, _, cx| {
-                                cx.stop_propagation();
-                                turn.update(cx, |this, cx| {
-                                    if let Some(dialog) = &mut this.node_classes.dialog
-                                        && !dialog.open.remove(&folded)
-                                    {
-                                        dialog.open.insert(folded.clone());
-                                    }
-                                    cx.notify();
-                                });
-                            })
+                            div().size(px(12.)).id(("create-arrow", at)).relative()
+                                .child(theme::icon(if row.open { "GuiTreeArrowDown" } else { "GuiTreeArrowRight" }, palette.muted).size(px(12.)))
+                                .children(test.then(|| crate::godot::mark_point(&entity, format!("create:arrow:{name}"))))
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    turn.update(cx, |this, cx| {
+                                        if let Some(dialog) = &mut this.node_classes.dialog
+                                            && !dialog.open.remove(&folded)
+                                        {
+                                            dialog.open.insert(folded.clone());
+                                        }
+                                        cx.notify();
+                                    });
+                                })
                         })))
                         .child(crate::godot::picture(icon).when(!row.class.creatable, |icon| icon.opacity(0.5)))
                         .child(name.clone())

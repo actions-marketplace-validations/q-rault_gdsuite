@@ -10,6 +10,7 @@
 #                      three for four cores
 #   e2e --failed       only the modes that did not pass on their last run
 #   e2e --changed      only the modes named after a file this branch changed
+#   e2e --part N/OF    one part of all modes, for several computers
 #   e2e --isolated …   the slow way: each check imports its project from scratch, and
 #                      the modes wait fixed times. The reference before a release
 #   e2e --shuffle N …  in another order, the same for the same number. Without it,
@@ -23,6 +24,8 @@
 #   layout             visit the interface at three window sizes, without a
 #                      window: what is cut, covered or out of reach. The
 #                      known problems are in tests/layout-known.json
+#   report KNOWN LOGS [N/OF]   the modes that failed, in Markdown, against those
+#                      that KNOWN lists as not passing: tests/linux-known.txt
 #   demo mode…         record the GIFs of docs/demos for these modes
 #   godot              what we have of Godot's editor: godot-tools.toml against
 #                      its list, and docs/couverture.md
@@ -33,9 +36,14 @@
 # .build/check/, so a failure can be read without running it again.
 # Environment: WORKBENCH_PLATFORMER (the godot-demo-projects 3d/platformer
 # directory, for e2e, demo and session), GODOT_APP, WORKBENCH_CACHE,
-# WORKBENCH_SESSION_IDLE (seconds after which an unused session ends: 900).
+# WORKBENCH_SESSION_IDLE (seconds after which an unused session ends: 900),
+# WORKBENCH_PATIENCE (multiplies the time limits of the end-to-end tests, for a
+# computer without a graphics card: a whole number, 1 by default), WORKBENCH_PICTURES=1
+# (a mode that fails leaves <mode>-pictures/, with the last look of its editor),
+# WORKBENCH_STEP=prebuilt (the build is there: do not compile).
 set -eu
 editor=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+. "$editor/tools/system.sh"
 cache=${WORKBENCH_CACHE:-"$editor/.build"}
 logs="$cache/check"
 platformer=${WORKBENCH_PLATFORMER:-"$HOME/Projects/gdanalyzer-corpus/godot-demo-projects/3d/platformer"}
@@ -43,6 +51,16 @@ platformer=${WORKBENCH_PLATFORMER:-"$HOME/Projects/gdanalyzer-corpus/godot-demo-
 export WORKBENCH_PLATFORMER=$platformer
 export GODOT_APP=${GODOT_APP:-"$HOME/Projects/godot-builds/4.8/Godot.app"}
 export GDSUITE_BIN=${GDSUITE_BIN:-$(command -v gdsuite || printf '%s/.cargo/bin/gdsuite' "$HOME")}
+# Its output goes to the logs, where colours, as on CI, would hide the warnings and the errors.
+export CARGO_TERM_COLOR=never
+# On Linux they would lead the tests out of the HOME they are given.
+unset XDG_DATA_HOME XDG_STATE_HOME XDG_CONFIG_HOME XDG_CACHE_HOME
+# 0 would remove the limits. Four digits at most: a longer number wraps around.
+WORKBENCH_PATIENCE=${WORKBENCH_PATIENCE:-1}
+case "$WORKBENCH_PATIENCE" in
+  0*|*[!0-9]*|?????*) echo "check.sh: WORKBENCH_PATIENCE is a whole number from 1 to 9999, not '$WORKBENCH_PATIENCE'" >&2; exit 2 ;;
+esac
+export WORKBENCH_PATIENCE
 mkdir -p "$logs"
 
 # Every mode platformer.sh knows, read from its usage line, plus the default.
@@ -57,6 +75,7 @@ alone="script"
 # The build that users run, or `build test`: the one that runs without a window.
 build() {
   local name=build test=
+  [ "${WORKBENCH_STEP:-}" != prebuilt ] || return 0
   if [ "${1:-}" = test ]; then name=build-test test=--test; fi
   if WORKBENCH_STEP=build "$editor/open.sh" $test --start > "$logs/$name.log" 2>&1; then
     echo "$name ok"
@@ -83,7 +102,7 @@ cargo_host() {
 
 unit() {
   local test
-  for test in preview_cache e2e_modes e2e_tools check seed_build open unnamed_controls; do
+  for test in preview_cache e2e_modes e2e_tools check seed_build open unnamed_controls e2e_report; do
     if ! python3 -B "$editor/tests/${test}_test.py" > "$logs/unit-$test.log" 2>&1; then
       tail -n 30 "$logs/unit-$test.log"
       echo "unit FAILED (log: $logs/unit-$test.log)"
@@ -108,6 +127,7 @@ unit() {
 
 # Both builds: each has code that the other one leaves out.
 lint() {
+  python3 -B "$editor/tools/unnamed_controls.py" check || return 1
   sources || return 1
   lint_build lint && lint_build lint-test --features testing
 }
@@ -122,9 +142,9 @@ lint_build() {
   fi
   # The warnings of GDSuite's crates belong to its own checks.
   count=$(grep -c '^warning: ' "$log" | tr -d ' ' || true)
-  ours=$(grep -A 3 '^warning: ' "$log" | grep -c -- '--> \(src\|host\|engine\|shared\)/' || true)
+  ours=$(grep -A 3 '^warning: ' "$log" | grep -c -- '--> \(src\|host\|engine\|shared\)[/\]' || true)
   if [ "$ours" -gt 0 ]; then
-    grep -B 1 -A 6 -- '--> \(src\|host\|engine\|shared\)/' "$log" | head -n 60
+    grep -B 1 -A 6 -- '--> \(src\|host\|engine\|shared\)[/\]' "$log" | head -n 60
     echo "$name: $ours warnings in the editor (log: $log)"
     return 1
   fi
@@ -134,7 +154,7 @@ lint_build() {
 # One end-to-end mode, in its own process group and home directory.
 # Writes <mode>.log and <mode>.result.
 run_mode() {
-  local mode=$1 home="$logs/home-$1" limit=120 began dock times
+  local mode=$1 home="$logs/home-$1" limit=120 began dock times pictures
   dock="$(cd "$logs" && pwd)/$mode.dock"
   # Each part of the mode leaves a file here when it ends: see tools/e2e_times.py.
   times="$(cd "$logs" && pwd)/$mode.times"
@@ -145,13 +165,17 @@ run_mode() {
   fi
   # This one opens the project several times before its test.
   [ "$mode" = reopen ] && limit=240
+  limit=$((limit * WORKBENCH_PATIENCE))
   rm -rf "$home" && mkdir -p "$home"
   [ -n "${WORKBENCH_ISOLATED:-}" ] || python3 -B "$editor/tools/kept_shaders.py" give "$cache/shaders-tests" "$home" || true
   rm -f "$logs/$mode.editor.log" "$dock"
   rm -rf "$times" && mkdir "$times" && : > "$times/start"
+  pictures="$(cd "$logs" && pwd)/$mode-pictures"
+  rm -rf "$pictures"
+  if [ -n "${WORKBENCH_PICTURES:-}" ]; then mkdir "$pictures"; else pictures=; fi
   began=$(date +%s)
   set +e
-  HOME="$home" WORKBENCH_STEP=prebuilt WORKBENCH_DOCK_REPORT="$dock" WORKBENCH_TIMES="$times" WORKBENCH_LOG="$logs/$mode.editor.log" perl -e '
+  HOME="$home" APPDATA="$home/AppData/Roaming" LOCALAPPDATA="$home/AppData/Local" WORKBENCH_STEP=prebuilt WORKBENCH_DOCK_REPORT="$dock" WORKBENCH_TIMES="$times" WORKBENCH_PICTURES="$pictures" WORKBENCH_LOG="$logs/$mode.editor.log" perl -e '
     my $limit = shift;
     my $pid = fork;
     if (!$pid) { setpgrp(0, 0); exec @ARGV; exit 127 }
@@ -167,14 +191,10 @@ run_mode() {
   code=$?
   set -e
   : > "$times/end"
-  if [ "$code" = 0 ] && [ -z "${WORKBENCH_ISOLATED:-}" ]; then
-    python3 -B "$editor/tools/kept_shaders.py" take "$cache/shaders-tests" "$home" || true
-  fi
-  rm -rf "$home"
-  # macOS's sh ends well there when it has a trap for its end: the checks that follow never ran.
-  if grep ': unbound variable$' "$logs/$mode.log" > /dev/null; then
+  # A script may stop early and still end with 0: see `passed` in platformer.sh.
+  if [ "$code" = 0 ] && ! grep -qx 'MODE PASSED' "$logs/$mode.log"; then
     echo "FAIL the test stopped before its end" >> "$logs/$mode.log"
-    [ "$code" != 0 ] || code=1
+    code=1
   fi
   # See shared::DOCK_REPORT: the user may be typing, so no mode passes with it.
   if [ -s "$dock" ]; then
@@ -182,6 +202,12 @@ run_mode() {
     [ "$code" != 0 ] || code=1
   fi
   rm -f "$dock"
+  if [ "$code" = 0 ] && [ -n "$pictures" ]; then rm -rf "$pictures"; fi
+  # Only now: a mode that did not pass may have stopped Godot in the middle of a shader.
+  if [ "$code" = 0 ] && [ -z "${WORKBENCH_ISOLATED:-}" ]; then
+    python3 -B "$editor/tools/kept_shaders.py" take "$cache/shaders-tests" "$home" || true
+  fi
+  rm -rf "$home"
   warnings=$(grep -c 'WARNING\|ERROR' "$logs/$mode.log" || true)
   printf '%s exit=%s warn=%s %ss\n' "$mode" "$code" "$warnings" "$(( $(date +%s) - began ))" > "$logs/$mode.result"
 }
@@ -208,6 +234,10 @@ e2e() {
       [ -n "$picked" ] || { echo "e2e: no mode to run ($1)"; return 0; }
       set -- $picked
       echo "e2e: $# modes:" "$@"
+      ;;
+    --part)
+      picked=$(python3 -B "$editor/tools/e2e_modes.py" part "${2:-}" $(all_modes)) || return 2
+      set -- $picked
       ;;
     -*) echo "e2e: unknown option $1" >&2; return 2 ;;
   esac
@@ -251,6 +281,13 @@ e2e() {
   [ "${#failed[@]}" -eq 0 ]
 }
 
+report() {
+  [ "$#" -ge 2 ] || { echo "Usage: report KNOWN LOGS [N/OF]" >&2; return 2; }
+  local part
+  part=$(python3 -B "$editor/tools/e2e_modes.py" part "${3:-1/1}" $(all_modes)) || return 2
+  python3 -B "$editor/tools/e2e_report.py" "$1" "$2" $part --all $(all_modes)
+}
+
 demo() {
   [ "$#" -gt 0 ] || { echo "demo needs at least one mode" >&2; return 2; }
   WORKBENCH_HEADLESS= "$editor/tests/demos.sh" "$platformer" "$@" > "$logs/demo.log" 2>&1 || {
@@ -271,8 +308,11 @@ godot() {
 }
 
 # An editor without a window, in a folder of its own directly under
-# /private/tmp: the path of a socket is limited to 104 bytes.
-sessions=/private/tmp/swb-session
+# $temporary: the path of a socket is limited to 104 bytes.
+sessions=$temporary/swb-session
+# Git Bash does not see that the file of a socket is one.
+socket=S
+[ -z "$exe" ] || socket=e
 
 session() {
   local action=${1:-} name=${2:-}
@@ -292,7 +332,7 @@ session() {
 }
 
 session_known() {
-  [ -z "${1:-}" ] || [ ! -S "$sessions.$1/socket" ] || return 0
+  [ -z "${1:-}" ] || [ ! -$socket "$sessions.$1/socket" ] || return 0
   echo "no session ${1:-without a name}: it may have ended (its log: $logs/session-${1:-NAME}.log)" >&2
   return 1
 }
@@ -314,7 +354,7 @@ session_open() {
   echo "$pid" > "$folder/pid"
   echo "$editor" > "$folder/checkout"
   while ! grep -q '^SESSION READY' "$log"; do
-    if ! kill -0 "$pid" 2> /dev/null || [ "$(( $(date +%s) - began ))" -gt 180 ]; then
+    if ! kill -0 "$pid" 2> /dev/null || [ "$(( $(date +%s) - began ))" -gt $((180 * WORKBENCH_PATIENCE)) ]; then
       kill -TERM -- "-$pid" 2> /dev/null || true
       rm -rf "$folder"
       tail -n 20 "$log"
@@ -329,11 +369,11 @@ session_open() {
 # The session itself: it ends with its editor, and leaves nothing.
 run_session() {
   local folder=$1 project=$2 scene=$3
-  trap "rm -rf '$folder'" EXIT
+  trap "remove_session '$folder'" EXIT
   mkdir "$folder/home" "$folder/trash"
   # A link that leaves the project becomes a file: saving never reaches the original.
   rsync -a --copy-unsafe-links --exclude=.godot --exclude=.git "$project/" "$folder/project/"
-  HOME="$folder/home" WORKBENCH_TRASH="$folder/trash" WORKBENCH_DEMO_DIR= WORKBENCH_HEADLESS=1 WORKBENCH_STEP=prebuilt \
+  HOME="$folder/home" APPDATA="$folder/home/AppData/Roaming" LOCALAPPDATA="$folder/home/AppData/Local" WORKBENCH_TRASH="$folder/trash" WORKBENCH_DEMO_DIR= WORKBENCH_HEADLESS=1 WORKBENCH_STEP=prebuilt \
     WORKBENCH_IMPORT_BY_CONTENT=1 \
     WORKBENCH_INTERFACE="${WORKBENCH_INTERFACE:-godot}" "$editor/open.sh" --test "$folder/project" "$scene" "session:$folder/socket"
 }
@@ -395,19 +435,27 @@ layout() {
 
 # Only processes run from this checkout's build: never the user's own Godot.
 leftovers() {
-  found=$(ps -axo pid=,command= | grep -F -e "$cache/GDSuite Workbench.app" -e "$cache/demo/GDSuite Workbench.app" -e "$cache/Godot.app" -e swb-test. | grep -v grep || true)
+  listed=$(processes) || { echo "leftovers: the processes cannot be listed" >&2; return 1; }
+  found=$(printf '%s\n' "$listed" | grep -F -e "$cache/GDSuite Workbench.app" -e "$cache/demo/GDSuite Workbench.app" -e "$cache/Godot.app" -e swb-test. | grep -v grep || true)
   if [ -n "$found" ]; then echo "$found"; return 1; fi
   echo "leftovers: none"
 }
 
 command=${1:-}
 [ "$#" -gt 0 ] && shift
+# No window of a test may show, nor take the focus: Windows needs a desktop apart for that.
+case "$command $*" in
+  *--window*) ;;
+  "session open"*) hide_windows stay "$0" "$command" "$@" ;;
+  e2e*|layout*|all*) hide_windows stop "$0" "$command" "$@" ;;
+esac
 case "$command" in
   build) build "$@" ;;
   unit) unit ;;
   lint) lint ;;
   e2e) e2e "$@" ;;
   layout) layout ;;
+  report) report "$@" ;;
   demo) demo "$@" ;;
   godot) godot ;;
   session) session "$@" ;;

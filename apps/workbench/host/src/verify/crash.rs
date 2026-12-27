@@ -64,8 +64,7 @@ impl Test<'_> {
     /// Godot stays alive and no longer runs, or runs again.
     fn freeze_preview(&mut self, frozen: bool) {
         let id = self.with(|this| this.engine.id());
-        // SAFETY: a signal to the process this editor started.
-        assert_eq!(unsafe { libc::kill(id.cast_signed(), if frozen { libc::SIGSTOP } else { libc::SIGCONT }) }, 0);
+        assert!(crate::system::freeze(id, frozen));
     }
 
     fn crash_step(&mut self, step: usize, view: &mut String) -> Next {
@@ -192,8 +191,8 @@ impl Test<'_> {
             }
             19 => {
                 println!("CRASH KILL");
-                // SAFETY: a signal to this process, which ends here as a crash would end it.
-                unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
+                // This process ends here, as a crash would end it.
+                crate::system::die();
                 unreachable!()
             }
             _ => unreachable!(),
@@ -261,7 +260,7 @@ pub(crate) fn verify(entity: &WeakEntity<Workbench>, window: &mut Window, cx: &m
                 cx.update(|window, cx| {
                     let waiting = entity
                         .update(cx, |this, _| {
-                            assert!(start.elapsed() < Duration::from_secs(80), "crash step {step}: {}", this.status);
+                            assert!(start.elapsed() < crate::verify::patience(80), "crash step {step}: {}", this.status);
                             this.busy()
                                 || this.properties.pending.is_some()
                                 || match &next {

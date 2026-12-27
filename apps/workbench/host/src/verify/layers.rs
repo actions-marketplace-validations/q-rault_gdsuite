@@ -7,7 +7,7 @@ use crate::layout::Panel;
 use crate::properties::shown_point;
 use crate::{Workbench, demo, test_key, test_text};
 use gpui::{App, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, WeakEntity, Window};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 const LAYER: &str = "collision_layer";
 const MASK: &str = "collision_mask";
@@ -23,7 +23,7 @@ impl Test<'_> {
 
     fn solo(&mut self, name: &str) {
         let position = shown_point(self.entity, name, self.window, self.cx);
-        let modifiers = Modifiers { platform: true, ..Default::default() };
+        let modifiers = crate::keys::COMMAND;
         self.window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position, modifiers, click_count: 1, ..Default::default() }), self.cx);
         self.window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position, modifiers, click_count: 1 }), self.cx);
         self.edits(name);
@@ -188,7 +188,7 @@ pub(crate) fn verify(entity: &WeakEntity<Workbench>, window: &mut Window, cx: &m
                 cx.update(|window, cx| {
                     let waiting = entity
                         .update(cx, |this, _| {
-                            assert!(start.elapsed() < Duration::from_secs(60), "layers step {step}: {}", this.status);
+                            assert!(start.elapsed() < crate::verify::patience(60), "layers step {step}: {}", this.status);
                             this.busy() || this.properties.pending.is_some() || this.properties.pending_edit.is_some() || this.project.waiting()
                         })
                         .unwrap();

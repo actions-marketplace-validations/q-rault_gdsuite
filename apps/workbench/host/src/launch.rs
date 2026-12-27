@@ -1,8 +1,7 @@
-use crate::{Workbench, commands::Command, debugger::Debugger, layout::Panel, output::Stream, theme};
+use crate::{Workbench, system::Group, commands::Command, debugger::Debugger, layout::Panel, output::Stream, theme};
 use gpui::{App, Context, Div, MouseButton, WeakEntity, Window, prelude::*};
 use std::{
     io::{self, BufRead, BufReader, Read},
-    os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Child, Command as ProcessCommand, ExitStatus, Stdio},
     thread::{self, JoinHandle},
@@ -27,6 +26,7 @@ impl Target {
 
 pub(crate) struct Process {
     child: Child,
+    group: Group,
     readers: [JoinHandle<()>; 2],
     status: Option<ExitStatus>,
 }
@@ -34,12 +34,13 @@ pub(crate) struct Process {
 impl Process {
     pub(crate) fn start(mut command: ProcessCommand, stream: &Stream) -> io::Result<Self> {
         // gdtest starts Godot workers. Keep the whole job in its own process group.
+        Group::prepare(&mut command);
         let mut child = command
-            .process_group(0)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
+        let group = Group::of(&child)?;
         let readers = [
             capture(
                 child.stdout.take().expect("piped stdout"),
@@ -54,15 +55,14 @@ impl Process {
         ];
         Ok(Self {
             child,
+            group,
             readers,
             status: None,
         })
     }
 
     fn kill_group(&self) {
-        // SAFETY: process_group(0) gave this child a group of its own. A negative
-        // PID addresses that group. The positive PID is representable on macOS.
-        unsafe { libc::kill(-(self.child.id() as libc::pid_t), libc::SIGKILL) };
+        self.group.kill();
     }
 
     pub(crate) fn poll(&mut self) -> io::Result<Option<ExitStatus>> {
@@ -255,10 +255,10 @@ fn gdsuite() -> PathBuf {
     let cargo_bin = std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo/bin"));
     std::env::split_paths(&path)
         .chain(cargo_bin)
-        .map(|dir| dir.join("gdsuite"))
+        .map(|dir| dir.join(format!("gdsuite{}", std::env::consts::EXE_SUFFIX)))
         .find(|path| {
             path.metadata()
-                .is_ok_and(|info| info.is_file() && info.permissions().mode() & 0o111 != 0)
+                .is_ok_and(|info| info.is_file() && crate::system::executable(&info))
         })
         .unwrap_or_else(|| PathBuf::from("gdsuite"))
 }
@@ -384,11 +384,11 @@ impl Workbench {
     pub(super) fn launch_controls(&self, cx: &mut Context<Self>) -> Div {
         let running = self.launcher.job.is_some();
         theme::tool_group()
-            .child(theme::action("Tests", !running).on_mouse_down(
+            .child(theme::action("Tests", !running).relative().children(self.point_of("run:Tests".into(), cx)).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.run_command(Command::RunTests, window, cx)),
             ))
-            .child(theme::icon_action(crate::icons::STOP, running).id("stop-run").tooltip(theme::hint(self.tip("Arrêter", Command::StopRun))).on_mouse_down(
+            .child(theme::icon_action(crate::icons::STOP, running).id("stop-run").relative().children(self.point_of("run:Stop".into(), cx)).tooltip(theme::hint(self.tip("Arrêter", Command::StopRun))).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.run_command(Command::StopRun, window, cx)),
             ))
@@ -449,7 +449,7 @@ pub(super) fn verify(entity: &WeakEntity<Workbench>, window: &mut Window, cx: &m
                     if ready && marker == "Scène · terminé." {
                         scene_verified = this.output.stream.contains("LAUNCH SCENE SIGNAL");
                     }
-                    assert!(ready || start.elapsed() < Duration::from_secs(60), "waiting for {marker}: {}", this.status);
+                    assert!(ready || start.elapsed() < crate::verify::patience(60), "waiting for {marker}: {}", this.status);
                     ready
                 }).unwrap()).unwrap();
                 if ready { break; }
@@ -469,6 +469,7 @@ mod tests {
         assert_eq!(plain("\u{1b}[0m"), "");
     }
 
+    #[cfg(unix)]
     #[test]
     fn captures_both_pipes_before_reporting_a_failed_exit() {
         let output = Stream::default();

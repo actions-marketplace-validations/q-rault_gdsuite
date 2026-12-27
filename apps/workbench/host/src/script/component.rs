@@ -182,22 +182,6 @@ pub(crate) struct Component {
     pub(super) uncovered: (Pos, u8),
 }
 
-/// Tells macOS's input method to drop its composition, which the editor
-/// already kept as text. GPUI does the same when a click ends a composition.
-fn discard_marked_text(window: &Window) {
-    use objc2::{msg_send, runtime::AnyObject};
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
-    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else { return };
-    unsafe {
-        let view: &AnyObject = appkit.ns_view.cast().as_ref();
-        let context: *mut AnyObject = msg_send![view, inputContext];
-        if let Some(context) = context.as_ref() {
-            let _: () = msg_send![context, discardMarkedText];
-        }
-    }
-}
-
 pub(super) fn position(text: &str, offset: usize) -> Pos {
     let before = &text[..offset];
     let col = before
@@ -231,7 +215,7 @@ impl Workbench {
         // method must drop its own copy, or it types it again when the input
         // source changes.
         if std::mem::take(&mut component.marked) {
-            discard_marked_text(window);
+            crate::system::discard_marked_text(window);
         }
         // The editor reports a blur when another application is activated, but
         // keeps the focus: Godot's W, E and R must still type when the window
@@ -270,7 +254,7 @@ impl Workbench {
         let workbench = cx.entity().downgrade();
         let window_id = window.window_handle().window_id();
         self.script.keys = Some(cx.intercept_keystrokes(move |event, window, cx| {
-            if window.window_handle().window_id() != window_id || event.input_preference == InputPreference::CharacterInput {
+            if window.window_handle().window_id() != window_id || event.input_preference == InputPreference::CharacterInput || crate::keys::alt_gr(&event.keystroke).is_some() {
                 return;
             }
             if workbench.update(cx, |this, cx| this.component_key(&event.keystroke, window, cx)).unwrap_or(false) {
@@ -345,7 +329,7 @@ impl Workbench {
                     && std::mem::take(&mut component.marked)
                 {
                     // Left for the other editor in the middle of a composition.
-                    discard_marked_text(window);
+                    crate::system::discard_marked_text(window);
                 }
             });
             Component {
@@ -480,7 +464,8 @@ impl Workbench {
             return false;
         }
         self.script_component_changed(cx);
-        if self.code_key(key, window, cx) || self.script_prompt_key(key, window, cx) || self.script_key(key, window, cx) {
+        let Some(mac) = crate::keys::as_mac(key) else { return false };
+        if self.code_key(key, window, cx) || self.script_prompt_key(&mac, window, cx) || self.script_key(&mac, window, cx) {
             self.sync_script_component(window, cx);
             cx.notify();
             return true;

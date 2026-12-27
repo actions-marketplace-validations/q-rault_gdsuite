@@ -4,6 +4,7 @@
 use super::{CENTER, Drag, Source, TileSets, Version, View, away};
 use crate::files::{ProjectFileDrag, SceneFileDrag};
 use crate::{Workbench, icons, layout::Panel, theme};
+use crate::system::PathText as _;
 use gpui::{
     Bounds, Context, ContentMask, Div, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, Window, canvas, div,
     fill, outline, point, prelude::*, px, rgb, rgba, size,
@@ -267,7 +268,7 @@ impl Workbench {
                 cx.notify();
             }))
             .on_drop(cx.listener(|this, drag: &SceneFileDrag, _, cx| {
-                this.add_tile_source(&format!("res://{}", drag.0.display()));
+                this.add_tile_source(&format!("res://{}", drag.0.slashed()));
                 cx.notify();
             }))
             .children(rows)
@@ -359,6 +360,7 @@ impl Workbench {
                 .cursor_pointer()
                 .children(picture.map(|picture| gpui::img(picture).w(width).h(height)))
                 .child(drawing)
+                .children(self.point_of("tileset:atlas".into(), cx))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -454,7 +456,7 @@ impl Workbench {
         let Some(cell) = sets.cell_under(at) else { return };
         let taken = sets.atlas().is_some_and(|atlas| atlas.tile_at(cell).is_some());
         let create = !taken && sets.view == View::Tiles && sets.editable();
-        let add = !create && (modifiers.shift || modifiers.platform);
+        let add = !create && (modifiers.shift || crate::keys::command(modifiers));
         sets.drag = Some(Drag::Cells { from: cell, to: cell, create, merged: create && modifiers.shift, add });
     }
 
@@ -598,6 +600,7 @@ impl Workbench {
                 .absolute()
                 .inset_0(),
             )
+            .children(self.point_of("tileset:shape".into(), cx))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {

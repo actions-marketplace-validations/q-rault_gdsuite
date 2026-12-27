@@ -12,6 +12,7 @@ a project, and the `reopen` mode compares its choices with imports from scratch.
 The import comes from Godot alone: nothing that the editor or its preview made
 gets in. `check.sh e2e --isolated` imports each project from scratch instead.
 """
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -27,6 +28,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import preview_cache
 
 LIMIT = 120
+# What decides of the result, besides the project and Godot.
+CODE = (Path(__file__), Path(preview_cache.__file__))
 
 
 def run(godot, project, log):
@@ -78,7 +81,8 @@ def main(before, project, cache, godot, log):
     entry = key = None
     if not (project / ".godot").exists():
         version = subprocess.check_output([godot, "--version"], text=True).strip()
-        key = json.dumps(["checks", version])
+        code = hashlib.sha1(b"".join(path.read_bytes() for path in CODE)).hexdigest()
+        key = json.dumps(["checks", version, code])
         entry = kept(before, cache, godot, key)
     if entry and not take(entry, key, project):
         print("IMPORT kept", flush=True)

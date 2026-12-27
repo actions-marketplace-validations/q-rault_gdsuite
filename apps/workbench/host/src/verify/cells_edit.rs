@@ -7,7 +7,7 @@ use super::cells::cells_of;
 use super::materials::Test;
 use crate::{TestInput, Workbench, demo, run_test_input, test_key};
 use gpui::{App, Modifiers, WeakEntity, Window};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 const STEPS: usize = 28;
 
@@ -77,7 +77,7 @@ impl Test<'_> {
             }
             5 => {
                 assert_eq!(self.with(|this| this.cells_chosen()), 5, "⇧ adds");
-                self.drag_cells((-5, 2), (-4, 4), Modifiers::command());
+                self.drag_cells((-5, 2), (-4, 4), crate::keys::COMMAND);
             }
             6 => {
                 assert_eq!(self.with(|this| this.cells_chosen()), 3, "⌘ takes away");
@@ -167,7 +167,7 @@ impl Test<'_> {
             }
             23 => {
                 test_key("d", self.window, self.cx);
-                self.drag_cells((2, 2), (4, 4), Modifiers::command());
+                self.drag_cells((2, 2), (4, 4), crate::keys::COMMAND);
             }
             24 => self.drag_cells((-2, -2), (-2, -2), none),
             25 => {
@@ -203,7 +203,7 @@ pub(crate) fn verify(entity: &WeakEntity<Workbench>, window: &mut Window, cx: &m
                 cx.update(|window, cx| {
                     let waiting = entity
                         .update(cx, |this, _| {
-                            assert!(start.elapsed() < Duration::from_secs(60), "cells-edit step {step}: {}", this.status);
+                            assert!(start.elapsed() < crate::verify::patience(60), "cells-edit step {step}: {}", this.status);
                             this.busy() || this.properties.pending.is_some() || this.properties.pending_edit.is_some()
                         })
                         .unwrap();

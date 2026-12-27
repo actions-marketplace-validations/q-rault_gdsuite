@@ -16,7 +16,7 @@ import preview_cache as cache
 class Copies(unittest.TestCase):
     def setUp(self):
         # A short path: a socket's cannot be long.
-        folder = tempfile.TemporaryDirectory(dir="/private/tmp", prefix="swb-test.")
+        folder = tempfile.TemporaryDirectory(dir=os.environ.get("WORKBENCH_TEMPORARY") or os.path.realpath("/tmp"), prefix="swb-test.")
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
         self.project = self.root / "project"
@@ -66,6 +66,26 @@ class Copies(unittest.TestCase):
         self.write("b.gd", "")
         self.assertEqual(self.open()[1], "update")
 
+    def test_a_damaged_import_is_made_again(self):
+        def damage(change):
+            scratch, state = self.open()
+            if state == "new":
+                (scratch / "project/.godot/imported").mkdir(parents=True)
+                (scratch / "project/.godot/imported/a.ctex").write_text("image")
+                (scratch / "import-output.log").write_text("")
+                cache.save(self.project, scratch, self.root / "imports", "k")
+            self.assertEqual(self.open()[1], "ready")
+            [entry] = [path for path in (self.root / "imports").iterdir() if path.is_dir()]
+            change(entry / "godot/imported/a.ctex")
+            scratch, state = self.open()
+            self.assertEqual(state, "new")
+            self.assertFalse((scratch / "project/.godot").exists())
+
+        damage(lambda file: file.write_text(""))
+        damage(lambda file: file.write_text("other"))
+        damage(lambda file: file.unlink())
+        damage(lambda file: file.with_name("b.ctex").write_text(""))
+
     def test_a_session_cannot_change_the_kept_import(self):
         self.import_and_keep()
         scratch, _ = self.open()
@@ -91,19 +111,23 @@ class Copies(unittest.TestCase):
         scratch, state = self.open()
         self.assertEqual((read(scratch), state), ("mine", "update"))
 
+    @unittest.skipIf(os.name == "nt", "Windows lets only an administrator make links")
     def test_the_copy_leaves_out_links_outside_and_godot_folders(self):
         self.write("sub/.godot/x", "")
         self.write(".git/x", "")
         os.symlink("a.gd", self.project / "inside.gd")
         os.symlink("../outside", self.project / "outside")
         os.symlink("/private/tmp", self.project / "absolute")
-        os.chflags(self.project / "a.gd", 2)
-        self.addCleanup(os.chflags, self.project / "a.gd", 0)
+        # Locked, as in the Finder: only macOS has it.
+        if hasattr(os, "chflags"):
+            os.chflags(self.project / "a.gd", 2)
+            self.addCleanup(os.chflags, self.project / "a.gd", 0)
         copy = self.open()[0] / "project"
-        names = {str(path.relative_to(copy)) for path in copy.rglob("*")}
+        names = {path.relative_to(copy).as_posix() for path in copy.rglob("*")}
         self.assertEqual(names, {"project.godot", "a.tscn", "a.gd", "inside.gd", "sub"})
         (copy / "a.gd").write_text("writable")
 
+    @unittest.skipUnless(hasattr(socket, "AF_UNIX"), "Python has no such socket on Windows")
     def test_a_socket_does_not_prevent_the_copy(self):
         with socket.socket(socket.AF_UNIX) as server:
             server.bind(str(self.project / "s"))

@@ -11,14 +11,15 @@ Chaque commande n’affiche qu’un résumé. Les journaux complets restent dans
 - `./check.sh unit` et `./check.sh lint` après chaque changement du host.
 - `./check.sh e2e --changed` avant un commit : les modes qui portent le nom d’un fichier
   modifié. Ajoutez vous-même ceux que touchent les fichiers partagés qu’il liste.
-- `./check.sh e2e` pour tous les modes, une fois, avant d’ouvrir la PR. Si des modes
-  échouent, corrigez puis lancez `./check.sh e2e --failed`, pas toute la suite. Relancez
-  tout seulement si la correction touche du code partagé. Trois modes tournent à la fois pour quatre cœurs, les plus longs
+- Pour tous les modes, ouvrez la PR : le job `modes` les lance sur Linux. `./check.sh e2e` les lance
+  tous sur un Mac, seulement dans les cas donnés plus bas. Si des modes y échouent, corrigez puis
+  lancez `./check.sh e2e --failed`, pas toute la suite. Relancez tout seulement si la correction
+  touche du code partagé. Trois modes tournent à la fois pour quatre cœurs, les plus longs
   d’abord : `-j` change ce nombre, `--shuffle N` change l’ordre.
 - `./check.sh e2e --isolated` ne garde rien d’un mode à l’autre et attend des temps fixes,
   comme avant. Lancez-le avant une release, ou quand un mode échoue sans raison claire.
 - Dans `host/src/verify/`, n’attendez pas un temps fixe après une action : `verify::turn` attend
-  que Godot ait répondu à tout ce qui précède. `tools/e2e_times.py .build/check <mode…>` montre
+  que Godot ait fini tout ce qui précède, avec l’image qui le montre. `tools/e2e_times.py .build/check <mode…>` montre
   où passe le temps des modes de la dernière suite.
 - Les modes tournent sans fenêtre. `./check.sh e2e --window` les lance dans de vraies
   fenêtres, avec l’application que les gens utilisent : c’est la référence avant une release,
@@ -28,11 +29,28 @@ Chaque commande n’affiche qu’un résumé. Les journaux complets restent dans
   `shared::SILENT`, ou avec `--headless`. Un mode échoue si un Godot lancé
   avec `in_background` signale « Godot took a Dock icon » : le message en donne la cause. Un jeu lancé doit s’arrêter avec son test.
 - La première compilation d’un nouveau worktree clone celle d’un autre (`tools/seed_build.py`).
-  Elle prend environ une minute, au lieu de six et demie.
+  Elle recompile tout le code de ce dépôt, et ne reprend que les dépendances extérieures : environ
+  une minute et demie par version, au lieu de six et demie.
 - Les tests et les sessions retrouvent leurs imports par le contenu des fichiers, dans `.build/imports-tests`.
   Les contrôles de Godot gardent les leurs, faits sans Workbench, dans `.build/imports-checks`, et les
   shaders compilés sont dans `.build/shaders-tests`. Supprimez ces dossiers pour repartir de zéro.
   `reopen` vérifie le cache de l’utilisateur.
+- Chaque PR lance aussi tous les modes sur Linux, sans carte graphique : le job `modes` de
+  `workbench.yml` nomme ceux qui échouent, et leurs journaux et images sont dans les fichiers `modes-N` du run.
+  Un mode qui ne peut pas y passer est dans `tests/linux-known.txt`, avec sa raison. N’en ajoutez pas
+  un qui échoue au hasard : cherchez la cause. Retirez-en un dès qu’il passe, sinon le job échoue.
+- Avant chaque push qui touche au code Rust, lancez `./check.sh lint` : il compile aussi l’application
+  ordinaire. `./check.sh build test` ne compile que celle des tests, et peut réussir quand l’autre ne compile plus.
+- Le job `modes` sur Linux et le job `check` sur macOS suffisent, sauf pour ce qu’ils ne prouvent pas.
+  Lancez alors sur un Mac, avant la fusion :
+  - la suite complète, si la PR touche le code propre à macOS (`system/macos.rs`, les fichiers `*_macos.rs`,
+    un `cfg` de macOS), la fenêtre, un script lancé sur Mac, ou le dessin par la carte graphique : Linux
+    dessine avec le processeur. Lancez-la aussi avant chaque release ;
+  - `./check.sh layout`, si la PR change ce que l’interface montre : aucun job ne le lance, et ses tailles
+    sont mesurées avec les polices de macOS ;
+  - au moins les modes concernés, si la PR touche `keys.rs` ou les touches d’une commande : Linux teste
+    les raccourcis avec Ctrl, pas ceux avec ⌘ ;
+  - les modes de `tests/linux-known.txt` que la PR peut toucher.
 - `./check.sh leftovers` doit répondre `none` à la fin.
 - `./check.sh demo <mode…>` pour refaire des GIF dans `docs/demos/`, que Git ignore. Les pages
   montrent ceux de la release `workbench-demos` : après accord, envoyez-les avec
@@ -42,7 +60,8 @@ Chaque commande n’affiche qu’un résumé. Les journaux complets restent dans
   ou un test.
 
 Un nouveau mode de bout en bout s’ajoute à la ligne d’usage de
-`tests/platformer.sh` : `check.sh` y lit la liste des modes.
+`tests/platformer.sh` : `check.sh` y lit la liste des modes. Ses contrôles finissent par
+`passed`, jamais par `exit 0` : sans cela, `check.sh` compte le mode comme arrêté avant sa fin.
 
 ## Piloter l’éditeur sans fenêtre
 
@@ -83,6 +102,20 @@ autre worktree teste.
 
 Pour qu’un contrôle soit cliquable par `press`, donnez-lui un nom avec `point_of` ou `hit_box`.
 
+## Sur Windows
+
+`check.sh` et `open.sh` se lancent dans Git Bash, avec Rust, Python (`python`) et Perl, que Git
+fournit. Les scripts gardent les mêmes chemins que sur macOS : placez Godot 4.8 dans
+`Godot.app/Contents/MacOS/Godot.exe` (le programme normal, pas celui en `_console`), puis donnez
+ce `Godot.app` à `GODOT_APP`.
+
+- `e2e`, `layout` et `session open` tournent sur un bureau Windows à part, que l’écran ne montre
+  jamais (`tools/hidden_desktop.py`) : ni un jeu, ni l’aperçu n’y prend le focus.
+- `./check.sh e2e --window` et `demo` ouvrent de vraies fenêtres, qui prennent le focus : ne les
+  lancez pas sans demander.
+- `tools/shims/windows` remplace les commandes de macOS qui manquent, et `tools/system.sh` donne
+  les dossiers.
+
 ## Vérifier la mise en page
 
 `./check.sh layout` ouvre une session sans fenêtre et visite les panneaux, les menus, les listes
@@ -107,7 +140,10 @@ hors de l’écran ou hors d’atteinte. Lancez-le quand un changement touche l�
 - Il clique sur les deux flèches de chaque rangée (`strip:NOM:left` et `right`) jusqu’à ses bouts, une fois
   par interface : la molette amène aussi un onglet caché, et ne prouve rien des flèches.
 - `python3 tools/unnamed_controls.py list` donne les contrôles cliquables sans nom.
-- Un texte du projet, comme un nom de fichier, peut être raccourci : `own_text` les reconnaît. Le nom d’une propriété et l’indication d’un champ vide aussi, comme dans Godot, s’ils sont entiers dans une infobulle : `name:` ne se dessine qu’avec elle.
+- Un texte du projet, comme un nom de fichier, peut être raccourci : `own_text` les reconnaît. Le nom d’une propriété et l’indication d’un champ vide aussi, comme dans Godot, s’ils sont entiers dans une infobulle : `name:` ne se dessine qu’avec elle, et `hint:` seulement dans un champ vide. Le détail d’un en-tête (`detail:`) aussi, tant qu’il en reste quelque chose.
+- Il réduit aussi les panneaux dont l’en-tête a un détail ou un menu, jusqu’à 72 px : les boutons doivent être ceux d’un en-tête large, rester entiers, et le détail se voir s’il a la place, sans passer sur eux.
+- À 820×480, il ouvre aussi l’Inspecteur à côté de Recherche placée à droite, puis dans une fenêtre assez haute pour en voir la fin.
+- Un nom ou un nombre qui n’a de sens qu’entier se dessine avec `Fit` (`host/src/fit.rs`) : il se montre en entier, dans une forme plus courte, ou pas du tout.
 
 ## Documenter
 

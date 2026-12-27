@@ -8,7 +8,7 @@ use super::materials::Test;
 use crate::{TestInput, Workbench, demo, run_test_input, test_key, test_text};
 use gpui::{App, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, WeakEntity, Window};
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 const FILE: &str = "res://sprites/coin.tres";
 const SPRITES: usize = 26;
@@ -97,7 +97,7 @@ impl Test<'_> {
             3 => {
                 self.holds("\"name\": &\"saut\"");
                 self.holds("animation = &\"saut\"\n");
-                self.drop_file("sprites", "slime.png", "sprites:drop", Modifiers::command());
+                self.drop_file("sprites", "slime.png", "sprites:drop", crate::keys::COMMAND);
             }
             4 => {
                 if self.with(|this| this.sprites.cutter.is_none()) {
@@ -154,7 +154,7 @@ impl Test<'_> {
             }
             11 => {
                 self.shows_clip("repos", 1, &[0]);
-                self.drop_file("sprites", "slime.png", "sprites:frame:0", Modifiers::command());
+                self.drop_file("sprites", "slime.png", "sprites:frame:0", crate::keys::COMMAND);
             }
             12 => {
                 if self.with(|this| this.sprites.cutter.is_none()) {
@@ -352,7 +352,7 @@ pub(crate) fn verify(entity: &WeakEntity<Workbench>, window: &mut Window, cx: &m
                     window.draw(cx).clear(cx);
                     let waiting = entity
                         .update(cx, |this, _| {
-                            assert!(start.elapsed() < Duration::from_secs(60), "sprites step {step}: {}", this.status);
+                            assert!(start.elapsed() < crate::verify::patience(60), "sprites step {step}: {}", this.status);
                             this.busy() || this.properties.pending.is_some() || this.properties.pending_edit.is_some() || !this.sprites_settled()
                         })
                         .unwrap();

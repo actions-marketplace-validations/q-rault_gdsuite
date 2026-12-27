@@ -7,6 +7,7 @@ use crate::inspector::InputTarget;
 use crate::popup::Entry;
 use crate::workspaces::DragLabel;
 use crate::{Workbench, icons, layout::Panel, theme};
+use crate::system::PathText as _;
 use gpui::{
     Bounds, ContentMask, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Stateful, Window, canvas, div, fill, linear_color_stop, linear_gradient, point, prelude::*, px, rgb,
     size,
@@ -115,6 +116,7 @@ impl Workbench {
             .h_full()
             .cursor_pointer()
             .tooltip(theme::hint(format!("{} · double-clic pour taper le volume", decibels(volume))))
+            .children(self.point_of(format!("audio:slider:{index}"), cx))
             .child(
                 canvas(
                     move |bounds, _, cx| {
@@ -145,7 +147,7 @@ impl Workbench {
                     if event.click_count == 2 {
                         this.type_volume(index, window, cx);
                     } else {
-                        this.press_fader(index, event.position, event.modifiers.platform);
+                        this.press_fader(index, event.position, crate::keys::command(event.modifiers));
                     }
                     cx.notify();
                 }),
@@ -208,7 +210,7 @@ impl Workbench {
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
                     if phase.bubble() && event.pressed_button == Some(MouseButton::Left) {
                         moving.update(cx, |this, cx| {
-                            if this.move_fader(event.position, event.modifiers.platform) {
+                            if this.move_fader(event.position, crate::keys::command(event.modifiers)) {
                                 cx.notify();
                             }
                         });
@@ -289,6 +291,7 @@ impl Workbench {
                             ),
                     )
                     .child(div().relative().flex_1().min_w_0().truncate().children(self.property_point(id, cx)).child(effect.name.clone()))
+                    .children(self.point_of(format!("audio:row:{index}:{at}"), cx))
                     .child(half(at, false, cx))
                     .child(half(at, true, cx))
                     .on_mouse_down(
@@ -411,6 +414,8 @@ impl Workbench {
                     .children(self.bus_effects(index, bus, cx)),
             )
             .child(send)
+            .relative()
+            .children(self.point_of(format!("audio:bus:{index}"), cx))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
@@ -525,7 +530,7 @@ impl Workbench {
             .px(px(10.))
             .gap(px(4.))
             .child(div().flex_none().mr(px(10.)).child("Disposition :"))
-            .child(div().id("audio-file").flex_1().min_w_0().truncate().tooltip(theme::hint(audio.file.display().to_string())).child(file))
+            .child(div().id("audio-file").flex_1().min_w_0().truncate().tooltip(theme::hint(audio.file.slashed())).child(file))
             // Not in Godot, which undoes the buses with the scene.
             .child(step(false, cx))
             .child(step(true, cx))
