@@ -70,22 +70,11 @@ cache=${WORKBENCH_CACHE:-"$editor/.build"}
 mkdir -p "$cache"
 cache=$(CDPATH= cd -- "$cache" && pwd -P)
 target=${CARGO_TARGET_DIR:-"$cache/target"}
-# A new worktree starts from the build of another one instead of compiling everything.
-seed() {
-  if [ -z "${CARGO_TARGET_DIR:-}" ] && [ ! -e "$1" ]; then
-    python3 -B "$editor/tools/seed_build.py" "$editor" "$1"
-  fi
-}
-seed "$target"
-mkdir -p "$target"
-target=$(CDPATH= cd -- "$target" && pwd -P)
 features=
 if [ -n "$testing" ]; then
   # The test build records GIFs and runs without a window. It contains GPUI's
   # code for tests: keep it apart from the build that users run.
   target="$target-demo"
-  seed "$target"
-  mkdir -p "$target"
   features="--features testing"
 fi
 case "$("$godot_app/Contents/MacOS/Godot" --version)" in
@@ -115,8 +104,9 @@ case "${WORKBENCH_STEP:-}" in
 prebuilt|import) ;;
 *)
   mkdir -p "$cache/build/host"
-  rsync -a "$editor/engine" "$editor/shared" "$cache/build/"
-  rsync -a "$editor/host/src" "$cache/build/host/"
+  # --delete: a file that left the repository must not compile here any more.
+  rsync -a --delete "$editor/engine" "$editor/shared" "$cache/build/"
+  rsync -a --delete "$editor/host/src" "$cache/build/host/"
   rsync -a --delete "$editor/host/icons/" "$cache/build/host/icons/"
   cp "$editor/Cargo.toml" "$editor/Cargo.lock" "$cache/build/"
   cp "$editor/host/Cargo.lock" "$cache/build/host/"
@@ -130,6 +120,12 @@ for crate in ("gdsyntax", "gdanalyzer", "gdtidy"):
     text = text.replace(f"@{crate.upper()}@", json.dumps(str((crates / crate).resolve())))
 manifest.write_text(text)
 PY
+  # A new worktree starts from the build of another one instead of compiling everything.
+  for seeded in "$cache/target" "$target"; do
+    if [ -z "${CARGO_TARGET_DIR:-}" ] && [ ! -e "$seeded/own-code" ]; then
+      python3 -B "$editor/tools/seed_build.py" "$editor" "$seeded" "$cache/build/Cargo.toml" "$cache/build/host/Cargo.toml"
+    fi
+  done
   [ "${WORKBENCH_STEP:-}" != sources ] || exit 0
   CARGO_TARGET_DIR="$target" cargo build --locked --release --manifest-path "$cache/build/Cargo.toml" -p engine
   CARGO_TARGET_DIR="$target" cargo build --locked --release --manifest-path "$cache/build/host/Cargo.toml" $features
