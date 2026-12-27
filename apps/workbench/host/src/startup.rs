@@ -4,6 +4,7 @@ use crate::*;
 
 impl Workbench {
     pub(crate) fn open(options: Options, window: &mut Window, cx: &mut Context<Self>) -> Result<Self, String> {
+        verify::mark("editor");
         let original = std::fs::read(&options.document).map_err(|error| error.to_string())?;
         let copied = std::fs::read(options.preview.join(&options.scene))
             .map_err(|error| error.to_string())?;
@@ -42,6 +43,7 @@ impl Workbench {
             Some(revival::FirstFrame { varied: verify_pixels }),
         )
         .map_err(|error| error.to_string())?;
+        verify::mark("connected");
 
         cx.spawn_in(window, async move |entity, cx| {
             let mut shown_status = String::new();
@@ -627,7 +629,7 @@ impl Workbench {
             engine,
             events,
             layer,
-            covered: false,
+            covered: None,
             revival: Default::default(),
             classes: classes::Classes::open(&options.preview),
             node_classes: create_dialog::NodeClasses::default(),

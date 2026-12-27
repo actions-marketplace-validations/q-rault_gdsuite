@@ -42,7 +42,7 @@ impl Test<'_> {
         self.redraw_files();
         let entry = self.with(|this| {
             let entry = this.test.points[&format!("menu:{}", command.label())];
-            assert!(this.files.pane.contains(&entry), "the menu stays inside Fichiers");
+            assert!(this.workspace_controls.body.get().contains(&entry), "the menu stays inside the window");
             entry
         });
         run_test_input(TestInput::Click(entry), self.window, self.cx);
@@ -246,7 +246,7 @@ pub(crate) fn verify(entity: &WeakEntity<Workbench>, window: &mut Window, cx: &m
             let start = Instant::now();
             let mut step = 0;
             while step < 12 {
-                cx.background_executor().timer(Duration::from_millis(50)).await;
+                super::turn(&entity, cx, 50).await;
                 cx.update(|window, cx| {
                     let waiting = entity
                         .update(cx, |this, _| {
