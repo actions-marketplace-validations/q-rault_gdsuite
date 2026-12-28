@@ -51,9 +51,10 @@ function CompactItem({ item }: { item: PageTree.Item }) {
 type Props = BaseLayoutProps & {
   tree: PageTree.Root;
   children: ReactNode;
+  showVersions: boolean;
 };
 
-export function DocsLayoutClient({ tree, children, ...props }: Props) {
+export function DocsLayoutClient({ tree, children, showVersions, ...props }: Props) {
   return (
     <>
       <SidebarScrollPreserver />
@@ -62,7 +63,7 @@ export function DocsLayoutClient({ tree, children, ...props }: Props) {
         {...props}
         sidebar={{
           tabs: false,
-          banner: <VersionSwitcher />,
+          banner: showVersions ? <VersionSwitcher /> : undefined,
           defaultOpenLevel: Number.POSITIVE_INFINITY,
           components: {
             Folder: StaticFolder,
